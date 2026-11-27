@@ -1121,10 +1121,14 @@ html { scroll-behavior: smooth; }
 .teacher-question-bank-page .q-card-hint { margin: 0; border-left: 3px solid #bfdbfe; border-radius: 0 7px 7px 0; background: #f8fafc; padding: 9px 11px; color: #475569; font-size: 11px; line-height: 1.55; }
 .teacher-question-bank-page .q-card-hint strong { color: #334155; }
 .teacher-question-bank-page .q-card-topics { display: flex; gap: 6px; flex-wrap: wrap; }
+.teacher-question-bank-page .question-topic-filter { display: inline-flex; align-items: center; gap: 8px; color: #64748b; font-size: 11px; font-weight: 600; }
+.teacher-question-bank-page .question-topic-filter select { min-width: 155px; max-width: 220px; min-height: 34px; border: 1px solid var(--line); border-radius: 20px; background: #fff; padding: 0 12px; color: #334155; font: inherit; }
 @media (max-width: 600px) {
   .teacher-question-bank-page .teacher-question-card { padding: 14px; }
   .teacher-question-bank-page .q-topline { align-items: flex-start; }
   .teacher-question-bank-page .q-action-btns { width: 100%; }
+  .teacher-question-bank-page .question-topic-filter { width: 100%; justify-content: space-between; }
+  .teacher-question-bank-page .question-topic-filter select { flex: 1; max-width: none; }
 }
 .rapidfire-card.active-question-card { border: 1px solid var(--line); border-radius: 16px; background: #fff; padding: clamp(24px, 4vw, 36px); box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04); display: flex; flex-direction: column; gap: 24px; }
 .rapidfire-question-meta { display: flex; align-items: center; gap: 8px; }
@@ -1475,6 +1479,9 @@ h1, h2, h3, h4, .brand-word { font-family: "Manrope", "Inter", sans-serif; color
 .conversation-header { border-color: var(--line); }
 .conversation-header h1, .student-camera-heading h2, .interviewer-name { color: var(--navy); }
 .conversation-header p, .interview-conversation .consent-panel > p, .interview-intro-card > p { color: #64748b; }
+.conversation-header-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.interview-time-limit { display: inline-flex; align-items: center; border: 1px solid #bfdbfe; border-radius: 999px; background: #eff6ff; padding: 7px 10px; color: #1e40af; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.interview-time-limit.is-low { border-color: #fed7aa; background: #fff7ed; color: #c2410c; }
 .conversation-progress .progress-track { background: #e2e8f0; }
 .interview-conversation .consent-panel h2, .interview-intro-card h2, .consent-panel h2, .completion-panel h2 { color: var(--navy); }
 .step-label, .rail-kicker { color: #64748b; }

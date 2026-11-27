@@ -35,6 +35,7 @@ export function TeacherQuestionBank({ user }) {
   const [questionForm, setQuestionForm] = useState(emptyQuestion);
   const [questionEditId, setQuestionEditId] = useState(null);
   const [typeFilter, setTypeFilter] = useState("all");
+  const [topicFilter, setTopicFilter] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
 
   async function loadQuestions() {
@@ -125,10 +126,32 @@ export function TeacherQuestionBank({ user }) {
     }
   }
 
+  const availableTopics = useMemo(() => {
+    const topics = new Map();
+    questions.forEach((question) => {
+      (question.topics || []).forEach((topic) => {
+        if (typeof topic === "string" && topic.trim()) {
+          const normalized = topic.trim();
+          const key = normalized.toLocaleLowerCase();
+          if (!topics.has(key)) topics.set(key, normalized);
+        }
+      });
+    });
+    return [...topics.values()].sort((a, b) => a.localeCompare(b));
+  }, [questions]);
+
   const filteredQuestions = useMemo(() => {
     let list = questions;
     if (typeFilter !== "all") {
       list = list.filter((q) => q.question_type?.toLowerCase() === typeFilter.toLowerCase());
+    }
+    if (topicFilter !== "all") {
+      const selectedTopic = topicFilter.toLocaleLowerCase();
+      list = list.filter((question) =>
+        (question.topics || []).some(
+          (topic) => typeof topic === "string" && topic.trim().toLocaleLowerCase() === selectedTopic
+        )
+      );
     }
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase();
@@ -139,7 +162,7 @@ export function TeacherQuestionBank({ user }) {
       );
     }
     return list;
-  }, [questions, typeFilter, searchTerm]);
+  }, [questions, typeFilter, topicFilter, searchTerm]);
 
   return (
     <TeacherWorkspace
@@ -181,6 +204,14 @@ export function TeacherQuestionBank({ user }) {
                   </button>
                 ))}
               </div>
+
+              <label className="question-topic-filter">
+                <span>Subject / topic</span>
+                <select aria-label="Filter questions by subject or topic" value={topicFilter} onChange={(event) => setTopicFilter(event.target.value)}>
+                  <option value="all">All topics</option>
+                  {availableTopics.map((topic) => <option key={topic.toLocaleLowerCase()} value={topic}>{topic}</option>)}
+                </select>
+              </label>
 
               <div className="toolbar-status">
                 <span>{questionsLoaded ? filteredQuestions.length : "—"} questions available</span>

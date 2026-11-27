@@ -89,7 +89,7 @@ class Config:
     ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip().lower()
     ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
     ADMIN_FULL_NAME = os.getenv("ADMIN_FULL_NAME", "QueMe Administrator").strip()
-    FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
+    FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5174").rstrip("/")
     SMTP_HOST = os.getenv("SMTP_HOST", "")
     SMTP_PORT = _positive_int_env("SMTP_PORT", "587")
     SMTP_USERNAME = os.getenv("SMTP_USERNAME", "")

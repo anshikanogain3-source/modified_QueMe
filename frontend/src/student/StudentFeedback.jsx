@@ -185,7 +185,7 @@ export function StudentFeedback({ user }) {
                       <strong>
                         {report.final_score != null
                           ? `${Number(report.final_score).toFixed(1)}/10`
-                          : "Pending"}
+                          : report.report_status === "PROCESSING" ? "Processing" : "AI score unavailable"}
                       </strong>
                     </span>
                   </div>
@@ -196,7 +196,7 @@ export function StudentFeedback({ user }) {
                       <strong className="score-box-val">
                         {report.ai_final_score != null
                           ? `${Number(report.ai_final_score).toFixed(1)}/10`
-                          : "—"}
+                          : "AI score unavailable"}
                       </strong>
                       <span className="score-box-sub">Rubric + delivery analysis</span>
                     </div>
@@ -206,7 +206,7 @@ export function StudentFeedback({ user }) {
                       <strong className="score-box-val">
                         {report.teacher_score != null
                           ? `${Number(report.teacher_score).toFixed(1)}/10`
-                          : "Pending Review"}
+                          : "Not provided"}
                       </strong>
                       <span className="score-box-sub">
                         {report.teacher_name ? `By ${report.teacher_name}` : "Faculty assessment"}
@@ -215,8 +215,8 @@ export function StudentFeedback({ user }) {
 
                     <div className="score-box">
                       <span className="score-box-label">Questions Evaluated</span>
-                      <strong className="score-box-val">{questions.length}</strong>
-                      <span className="score-box-sub">Recorded & scored prompts</span>
+                      <strong className="score-box-val">{report.score_summary?.answers_scored ?? 0}/{report.score_summary?.answers_total ?? questions.length}</strong>
+                      <span className="score-box-sub">Answers scored</span>
                     </div>
                   </div>
 
@@ -320,7 +320,7 @@ export function StudentFeedback({ user }) {
                               <span className="status-pill status-scheduled">
                                 Score:{" "}
                                 <strong>
-                                  {finalQScore != null ? `${Number(finalQScore).toFixed(1)}/10` : "—"}
+                                  {finalQScore != null ? `${Number(finalQScore).toFixed(1)}/10` : "AI score unavailable"}
                                 </strong>
                               </span>
                             </div>
@@ -347,15 +347,7 @@ export function StudentFeedback({ user }) {
                             </div>
                           )}
 
-                          {q.needs_review && q.evaluation?.review_reason && <p>Teacher review required: {q.evaluation.review_reason.replaceAll("_", " ")}</p>}
-                          {Object.entries(q.evaluation?.provider_results || {}).map(([provider, assessment]) => (
-                            <div className="q-transcript-box" key={provider}>
-                              <strong>{provider}: {assessment.content_score == null ? "Unavailable" : `${Number(assessment.content_score).toFixed(1)}/10`}</strong>
-                              <p>{assessment.model || provider}{assessment.status ? ` ? ${assessment.status.replaceAll("_", " ")}` : ""}</p>
-                              <p>{assessment.feedback}</p>
-                              {assessment.review_reason && <p>Review reason: {assessment.review_reason.replaceAll("_", " ")}</p>}
-                            </div>
-                          ))}
+                          {q.evaluation?.score_provider && <p>AI evaluated by {q.evaluation.score_provider}.</p>}
 
                           {/* Evaluation Criteria Details */}
                           {q.evaluation?.criteria_scores && (

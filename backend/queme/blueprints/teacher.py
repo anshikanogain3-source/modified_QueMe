@@ -1,4 +1,6 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta, time
+from zoneinfo import ZoneInfo
+import re
 import math
 
 from flask import Blueprint, current_app, g, jsonify, request
@@ -18,14 +20,29 @@ from ..models import (
     Rubric,
     TemplateQuestion,
     User,
+    AssignmentNotification,
 )
 from ..services.llm import generate_questions
+from ..services.email import assignment_message, send_email
+from ..services.reports import effective_saved_evaluation, get_interview_score_weights
+from ..services.audio_analysis import combine_scores
 
 bp = Blueprint("teacher", __name__)
 
 QUESTION_TYPES = {"technical", "hr", "behavioral", "communication", "other"}
 DIFFICULTIES = {"easy", "medium", "hard"}
 MAX_TEMPLATE_QUESTIONS = 50
+APP_TZ = ZoneInfo("Asia/Kolkata")
+UTC = ZoneInfo("UTC")
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+def _assignment_expiry(scheduled_at):
+    now = datetime.now(UTC)
+    assignment_date = (scheduled_at.replace(tzinfo=UTC).astimezone(APP_TZ).date()
+                       if scheduled_at else now.astimezone(APP_TZ).date())
+    next_midnight = datetime.combine(assignment_date + timedelta(days=1), time.min, APP_TZ)
+    return next_midnight.astimezone(UTC).replace(tzinfo=None)
 
 
 def _positive_id(value, field):
@@ -64,6 +81,14 @@ def _overall_reviewed_expression():
         func.trim(Interview.teacher_remark) != "",
     )
     return or_(report_reviewed, legacy_reviewed_without_report)
+
+
+def _interview_has_unresolved_answers(interview):
+    for question in interview.questions:
+        evaluation = effective_saved_evaluation(question)
+        if evaluation.get("content_score") is None or evaluation.get("needs_teacher_review"):
+            return True
+    return False
 
 
 def _can_use_questions(query):
@@ -307,6 +332,15 @@ def commit_question_drafts():
                 created_count += 1
             elif not question.is_active:
                 question.is_active = True
+            if question.topics_json is None:
+                question.topics_json = []
+            known_topics = {topic.casefold() for topic in question.topics_json if isinstance(topic, str)}
+            merged_topics = list(question.topics_json)
+            for topic in values["topics_json"]:
+                if topic.casefold() not in known_topics:
+                    merged_topics.append(topic)
+                    known_topics.add(topic.casefold())
+            question.topics_json = merged_topics
             output_ids.append(question.question_id)
             if question.question_id not in seen_ids:
                 output.append(question.to_dict())
@@ -350,6 +384,7 @@ def draft_questions():
             "question_text": text.strip()[:5000],
             "question_type": question_type.strip().lower(),
             "difficulty": difficulty.strip().lower(),
+            "topics": [topic.strip()],
             "expected_key_points": row.get("expected_key_points", "")[:5000]
             if isinstance(row.get("expected_key_points", ""), str)
             else "",
@@ -629,8 +664,9 @@ def _scheduled_at(value):
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None, "scheduled_at must be an ISO-8601 date/time string."
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=APP_TZ)
+    parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     return parsed, None
 
 
@@ -643,17 +679,38 @@ def list_assigned_interviews():
     ).filter(getattr(Interview, owner_key) == g.user.user_id).order_by(
         Interview.created_at.desc(), Interview.interview_id.desc()
     ).all()
-    return jsonify([
-        {
+    result = []
+    for interview, report in rows:
+        content_weight, delivery_weight = get_interview_score_weights(interview.questions)
+        scores = []
+        for question in interview.questions:
+            evaluation = effective_saved_evaluation(question)
+            content = evaluation.get("content_score")
+            delivery = question.delivery_score
+            final = question.teacher_score if question.teacher_score is not None else question.final_ai_score
+            if final is None and content is not None and delivery is not None:
+                final = combine_scores(content, delivery, content_weight, delivery_weight)
+            if final is not None:
+                scores.append(float(final))
+        if report and report.teacher_score is not None:
+            visible_score = float(report.teacher_score)
+        else:
+            visible_score = round(sum(scores) / len(scores), 2) if scores else None
+        unresolved = _interview_has_unresolved_answers(interview)
+        review_status = (
+            "REVIEWED" if _overall_reviewed(interview, report)
+            else "PENDING" if unresolved
+            else "AI_EVALUATED"
+        ) if interview.status == "COMPLETED" else None
+        result.append({
             **interview.to_dict(),
-            "report_status": report.report_status if report else None,
+            "final_score": visible_score,
+            "report_status": "REVIEWED" if review_status == "REVIEWED" else "NEEDS_REVIEW" if unresolved else "READY" if interview.status == "COMPLETED" else (report.report_status if report else None),
             "report_reviewed_at": report.reviewed_at.isoformat() if report and report.reviewed_at else None,
-            "teacher_review_status": (
-                "REVIEWED" if _overall_reviewed(interview, report) else "PENDING"
-            ) if interview.status == "COMPLETED" else None,
-        }
-        for interview, report in rows
-    ])
+            "teacher_review_status": review_status,
+            "expired": bool(interview.expires_at and datetime.utcnow() >= interview.expires_at),
+        })
+    return jsonify(result)
 
 
 @bp.get("/teacher/analytics")
@@ -726,6 +783,9 @@ def assign_interviews():
     scheduled_at, error = _scheduled_at(data.get("scheduled_at"))
     if error:
         return api_error(error, "invalid_schedule", 400)
+    notify_students = data.get("send_email_notification", True)
+    if not isinstance(notify_students, bool):
+        return api_error("send_email_notification must be a boolean.", "invalid_notification_option", 400)
 
     if has_student:
         student_id, error = _positive_id(data["student_id"], "student_id")
@@ -752,6 +812,7 @@ def assign_interviews():
                 teacher_id=g.user.user_id,
                 template_id=template.template_id,
                 scheduled_at=scheduled_at,
+                expires_at=_assignment_expiry(scheduled_at),
                 status="SCHEDULED",
                 consent_given=False,
                 current_index=0,
@@ -770,10 +831,107 @@ def assign_interviews():
         db.session.rollback()
         current_app.logger.warning("Database integrity conflict operation=teacher.assign_interviews error_type=%s", type(exc).__name__)
         return api_error("The interviews could not be assigned because related data changed.", "assignment_conflict", 409)
+    delivery = {"sent": 0, "failed": 0, "disabled": not notify_students}
+    if notify_students:
+        for interview in interviews:
+            student = interview.student
+            record = AssignmentNotification(
+                assignment_id=interview.interview_id,
+                student_id=student.user_id,
+                recipient_email=student.email,
+                status="PENDING",
+            )
+            db.session.add(record)
+            db.session.commit()
+            record.attempt_count += 1
+            record.last_attempt_at = datetime.utcnow()
+            try:
+                if not EMAIL_RE.fullmatch((student.email or "").strip()):
+                    raise ValueError("Student email address is invalid.")
+                message = assignment_message(student, interview, f"{current_app.config['FRONTEND_URL'].rstrip('/')}/dashboard")
+                send_email(message)
+                record.status = "SENT"
+                record.sent_at = datetime.utcnow()
+                record.failure_reason = None
+                delivery["sent"] += 1
+                outcome = {"at": record.last_attempt_at.isoformat(), "status": "SENT"}
+            except Exception as exc:
+                record.status = "FAILED"
+                record.failure_reason = str(exc)[:500]
+                delivery["failed"] += 1
+                current_app.logger.warning("Assignment email failed notification_id=%s error_type=%s", record.notification_id, type(exc).__name__)
+                outcome = {"at": record.last_attempt_at.isoformat(), "status": "FAILED", "reason": record.failure_reason}
+            record.attempt_history = [outcome]
+            db.session.commit()
     return jsonify({
         "assigned_count": len(interviews),
+        "email_delivery": delivery,
         "interviews": [row.to_dict(include_questions=True) for row in interviews],
     }), 201
+
+
+@bp.get("/teacher/assignment-notifications")
+@login_required("teacher")
+def assignment_notifications():
+    query = AssignmentNotification.query.join(Interview).filter(Interview.teacher_id == g.user.user_id)
+    search = (request.args.get("search") or "").strip()
+    if search:
+        query = query.join(User, AssignmentNotification.student_id == User.user_id).filter(
+            or_(User.full_name.ilike(f"%{search}%"), AssignmentNotification.recipient_email.ilike(f"%{search}%"))
+        )
+    interview_id = request.args.get("interview_id")
+    if interview_id and interview_id.isdigit():
+        query = query.filter(AssignmentNotification.assignment_id == int(interview_id))
+    status = request.args.get("status")
+    if status in {"SENT", "PENDING", "FAILED"}:
+        query = query.filter(AssignmentNotification.status == status)
+    order = AssignmentNotification.created_at.asc() if request.args.get("sort") == "oldest" else AssignmentNotification.created_at.desc()
+    rows = query.order_by(order, AssignmentNotification.notification_id.desc()).all()
+    return jsonify([{
+        "notification_id": row.notification_id, "assignment_id": row.assignment_id,
+        "student_name": row.student.full_name, "student_email": row.recipient_email,
+        "interview_title": row.assignment.template.title if row.assignment.template else "Interview",
+        "assigned_at": row.assignment.created_at.isoformat() + "Z" if row.assignment.created_at else None,
+        "expires_at": row.assignment.expires_at.isoformat() + "Z" if row.assignment.expires_at else None,
+        "status": row.status, "attempt_count": row.attempt_count,
+        "last_attempt_at": row.last_attempt_at.isoformat() if row.last_attempt_at else None,
+        "failure_reason": row.failure_reason, "attempt_history": row.attempt_history,
+    } for row in rows])
+
+
+@bp.post("/teacher/assignment-notifications/<int:notification_id>/retry")
+@login_required("teacher")
+def retry_assignment_notification(notification_id):
+    row = AssignmentNotification.query.join(Interview).filter(
+        AssignmentNotification.notification_id == notification_id,
+        Interview.teacher_id == g.user.user_id,
+    ).first()
+    if row is None:
+        return api_error("Notification not found.", "notification_not_found", 404)
+    if row.status != "FAILED":
+        return api_error("Only failed notifications can be retried.", "notification_not_failed", 409)
+    if any(attempt.get("status") == "SENT" for attempt in (row.attempt_history or [])):
+        row.status = "SENT"
+        row.sent_at = row.sent_at or datetime.utcnow()
+        row.failure_reason = None
+        db.session.commit()
+        return jsonify({"status": row.status})
+    row.status = "PENDING"
+    row.attempt_count += 1
+    row.last_attempt_at = datetime.utcnow()
+    db.session.flush()
+    try:
+        if not EMAIL_RE.fullmatch((row.recipient_email or "").strip()):
+            raise ValueError("Student email address is invalid.")
+        send_email(assignment_message(row.student, row.assignment, f"{current_app.config['FRONTEND_URL'].rstrip('/')}/dashboard"))
+        row.status, row.sent_at, row.failure_reason = "SENT", datetime.utcnow(), None
+        outcome = {"at": row.last_attempt_at.isoformat(), "status": "SENT"}
+    except Exception as exc:
+        row.status, row.failure_reason = "FAILED", str(exc)[:500]
+        outcome = {"at": row.last_attempt_at.isoformat(), "status": "FAILED", "reason": row.failure_reason}
+    row.attempt_history = [*(row.attempt_history or []), outcome]
+    db.session.commit()
+    return jsonify({"status": row.status, "attempt_count": row.attempt_count, "failure_reason": row.failure_reason})
 
 
 @bp.post("/interviews/<int:interview_id>/cancel")

@@ -16,10 +16,13 @@ from ..services.reports import (
     build_excel,
     build_pdf,
     build_report_analytics,
+    effective_saved_evaluation,
     generate_interview_report,
+    interview_rubric_summary,
     get_interview_score_weights,
     question_analysis_status,
 )
+from ..services.audio_analysis import combine_scores
 
 bp = Blueprint("reports", __name__)
 
@@ -72,14 +75,59 @@ def _report_payload(interview, report):
     content_weight, delivery_weight = get_interview_score_weights(questions)
     analytics = build_report_analytics(questions)
     analytics["teacher_reviewed_answers"] = sum(_teacher_review_payload(row) is not None for row in questions)
+    analytics["answer_processing"] = processing_summary(interview)
+    analytics["answer_processing"]["scored"] = analytics["score_summary"]["answers_scored"]
+    analytics["answer_processing"]["total_answers"] = analytics["score_summary"]["answers_total"]
+    per_question = []
+    for row in questions:
+        evaluation = effective_saved_evaluation(row)
+        content_score = _valid_score(evaluation.get("content_score"))
+        delivery_score = _valid_score(row.delivery_score)
+        final_ai_score = _valid_score(row.final_ai_score)
+        if final_ai_score is None and content_score is not None and delivery_score is not None:
+            final_ai_score = combine_scores(content_score, delivery_score, content_weight, delivery_weight)
+        final_score = _valid_score(row.teacher_score) if row.teacher_score is not None else final_ai_score
+        projected = dict(evaluation)
+        if g.user.role == "student":
+            if content_score is None and evaluation.get("review_reason") == "provider_unavailable":
+                projected["feedback"] = "AI score unavailable. This answer is available for teacher review."
+            projected.pop("error", None)
+            projected.pop("review_reason", None)
+            projected.pop("provider_results", None)
+        per_question.append((row, projected, content_score, final_ai_score, final_score))
+    ai_totals = [item[3] for item in per_question if item[3] is not None]
+    final_totals = [item[4] for item in per_question if item[4] is not None]
+    report_values = report.to_dict()
+    report_values["ai_final_score"] = round(sum(ai_totals) / len(ai_totals), 2) if ai_totals else None
+    report_values["final_score"] = (
+        float(report.teacher_score) if report.teacher_score is not None
+        else round(sum(final_totals) / len(final_totals), 2) if final_totals else None
+    )
+    report_values["score_source"] = (
+        "TEACHER" if report.teacher_score is not None or any(row.teacher_score is not None for row in questions)
+        else "AI_AUDIO" if ai_totals else "NEEDS_REVIEW"
+    )
+    has_review = any(
+        not question.answer_audio_path
+        or _valid_score(effective_saved_evaluation(question).get("content_score")) is None
+        or bool(effective_saved_evaluation(question).get("needs_teacher_review"))
+        for question in questions if question.asked_at or question.answer_audio_path
+    )
+    report_values["report_status"] = (
+        "REVIEWED" if report.reviewed_at
+        else "NEEDS_REVIEW" if has_review or report_values["final_score"] is None
+        else "PROCESSING" if analytics["answer_processing"].get("pending") or analytics["answer_processing"].get("retryable_failures")
+        else "READY"
+    )
     return {
-        **report.to_dict(),
+        **report_values,
         "student_name": interview.student.full_name if interview.student else None,
         "teacher_name": interview.teacher.full_name if interview.teacher else None,
         "template_title": interview.template.title if interview.template else None,
         "score_weights": {"content_weight": content_weight, "delivery_weight": delivery_weight},
         "score_method": "Question final AI score = content score × content weight + delivery score × delivery weight; both component scores use a 0–10 scale.",
-        "answer_processing": processing_summary(interview),
+        "answer_processing": analytics["answer_processing"],
+        "interview_rubric_summary": interview_rubric_summary(questions),
         **analytics,
         "questions": [
             {
@@ -89,15 +137,16 @@ def _report_payload(interview, report):
                 "topics": row.question.topics_json or [] if row.question else [],
                 "is_followup": bool(row.is_followup),
                 "transcript": row.transcript,
-                "content_score": float(row.content_score) if row.content_score is not None else None,
+                "content_score": content_score,
                 "delivery_score": float(row.delivery_score) if row.delivery_score is not None else None,
-                "final_ai_score": float(row.final_ai_score) if row.final_ai_score is not None else None,
+                "final_ai_score": final_ai_score,
                 "teacher_score": float(row.teacher_score) if row.teacher_score is not None else None,
-                "final_score": float(row.teacher_score if row.teacher_score is not None else row.final_ai_score)
-                if row.teacher_score is not None or row.final_ai_score is not None else None,
+                "final_score": final_score,
                 "teacher_remark": row.teacher_remark,
-                "needs_review": bool(row.needs_review),
-                "evaluation": row.evaluation_json,
+                "needs_review": bool(evaluation.get("needs_teacher_review")) or (
+                    bool(row.answer_audio_path) and content_score is None
+                ),
+                "evaluation": evaluation,
                 "analysis_status": question_analysis_status(row),
                 "processing_status": answer_processing_status(row),
                 "teacher_review": _teacher_review_payload(row),
@@ -109,7 +158,7 @@ def _report_payload(interview, report):
                 "audio_url": f"/interviews/{interview.interview_id}/questions/{row.interview_question_id}/audio"
                 if row.answer_audio_path else None,
             }
-            for row in questions
+            for row, evaluation, content_score, final_ai_score, final_score in per_question
         ],
     }
 
@@ -329,7 +378,7 @@ def pdf_report(interview_id):
     questions = InterviewQuestion.query.filter_by(interview_id=interview_id).order_by(
         InterviewQuestion.question_order
     ).all()
-    return send_file(build_pdf(interview, questions, report), as_attachment=True, download_name=f"queme-interview-{interview_id}.pdf", mimetype="application/pdf")
+    return send_file(build_pdf(interview, questions, report, include_provider_diagnostics=g.user.role != "student"), as_attachment=True, download_name=f"queme-interview-{interview_id}.pdf", mimetype="application/pdf")
 
 
 @bp.get("/interviews/<int:interview_id>/report.xlsx")
@@ -345,26 +394,31 @@ def excel_report(interview_id):
         InterviewQuestion.question_order
     ).all()
     analytics = build_report_analytics(questions)
-    rows = [
-        {
+    payload = _report_payload(interview, report)
+    projected_questions = {item["interview_question_id"]: item for item in payload["questions"]}
+    rows = []
+    for q in questions:
+        projected = projected_questions[q.interview_question_id]
+        evaluation = projected["evaluation"]
+        rows.append({
             "question_order": q.question_order,
             "question": q.question.question_text if q.question else (q.followup_text or ""),
             "topics": ", ".join(q.question.topics_json or []) if q.question else "",
             "is_followup": bool(q.is_followup),
             "transcript": q.transcript or "",
-            "content_score": float(q.content_score) if q.content_score is not None else "",
+            "content_score": projected["content_score"] if projected["content_score"] is not None else "",
             "delivery_score": float(q.delivery_score) if q.delivery_score is not None else "",
-            "ai_score": float(q.final_ai_score) if q.final_ai_score is not None else "",
+            "ai_score": projected["final_ai_score"] if projected["final_ai_score"] is not None else "",
             "teacher_score": float(q.teacher_score) if q.teacher_score is not None else "",
             "teacher_remark": q.teacher_remark or "",
-            "needs_review": bool(q.needs_review),
-            "feedback": (q.evaluation_json or {}).get("feedback", "") if isinstance(q.evaluation_json, dict) else "",
-            "provider_results": json.dumps((q.evaluation_json or {}).get("provider_results", {}), ensure_ascii=False),
-            "review_reason": (q.evaluation_json or {}).get("review_reason", ""),
-            "rubric_breakdown": json.dumps((q.evaluation_json or {}).get("criteria_scores", {}), ensure_ascii=False)
-            if isinstance(q.evaluation_json, dict) else "",
-            "criterion_feedback_and_evidence": json.dumps((q.evaluation_json or {}).get("criterion_details", {}), ensure_ascii=False)
-            if isinstance(q.evaluation_json, dict) else "",
+            "needs_review": projected["needs_review"],
+            "feedback": evaluation.get("feedback", ""),
+            **({
+                "provider_results": json.dumps(evaluation.get("provider_results", {}), ensure_ascii=False),
+                "review_reason": evaluation.get("review_reason", ""),
+            } if g.user.role != "student" else {}),
+            "rubric_breakdown": json.dumps(evaluation.get("criteria_scores", {}), ensure_ascii=False),
+            "criterion_feedback_and_evidence": json.dumps(evaluation.get("criterion_details", {}), ensure_ascii=False),
             "words_per_minute": float(q.analysis.words_per_minute) if q.analysis and q.analysis.words_per_minute is not None else "",
             "pause_count": q.analysis.pause_count if q.analysis and q.analysis.pause_count is not None else "",
             "total_pause_duration_seconds": float(q.analysis.total_pause_duration_seconds) if q.analysis and q.analysis.total_pause_duration_seconds is not None else "",
@@ -373,25 +427,23 @@ def excel_report(interview_id):
             "audio_quality": q.analysis.audio_quality_status if q.analysis else "",
             "analysis_status": question_analysis_status(q)["status"],
             "processing_status": answer_processing_status(q),
-        }
-        for q in questions
-    ]
+        })
     rows.append({
         "question_order": "Overall",
         "question": interview.template.title if interview.template else "Interview",
         "transcript": "",
         "content_score": "",
         "delivery_score": "",
-        "ai_score": float(report.ai_final_score) if report.ai_final_score is not None else "",
+        "ai_score": payload["ai_final_score"] if payload["ai_final_score"] is not None else "",
         "teacher_score": float(report.teacher_score) if report.teacher_score is not None else "",
         "teacher_remark": report.teacher_remark or "",
-        "needs_review": report.report_status == "NEEDS_REVIEW",
-        "feedback": f"Final score: {report.final_score}; status: {report.report_status}",
+        "needs_review": payload["report_status"] == "NEEDS_REVIEW",
+        "feedback": f"Final score: {payload['final_score']}; status: {payload['report_status']}",
     })
     audio = analytics["audio_summary"]
     coverage = analytics["analysis_coverage"]
     summary = {
-        "Overall score (0-10)": float(report.final_score) if report.final_score is not None else "Not available",
+        "Overall score (0-10)": payload["final_score"] if payload["final_score"] is not None else "Not available",
         "Speaking rate average (WPM)": {"value": audio["words_per_minute"], "count": audio["metric_sample_counts"]["words_per_minute"]},
         "Pauses average per answer": {"value": audio["pause_count"], "count": audio["metric_sample_counts"]["pause_count"]},
         "Total pause duration average (seconds)": {"value": audio["total_pause_duration_seconds"], "count": audio["metric_sample_counts"]["total_pause_duration_seconds"]},

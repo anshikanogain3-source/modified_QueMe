@@ -824,14 +824,13 @@ function ReportPage() {
           <span className={`report-state report-state-${statusClass}`}><i aria-hidden="true" />{overallStatus}</span>
         </div>
       </header>
-      {report.report_status === "NEEDS_REVIEW" && <p className="report-review-notice" role="status">Your answers have been recorded. This report is awaiting teacher review.</p>}
       <section className="report-panel report-overall-assessment" aria-label="Overall assessment">
         <span className="eyebrow">OVERALL ASSESSMENT</span>
         <div className="report-summary-grid">
-        <div className="report-summary-item report-final-score"><span>Final displayed score · {report.teacher_score != null ? "Teacher-assigned" : report.score_source === "TEACHER" ? "Includes teacher-assigned question scores" : report.score_source === "AI_AUDIO" ? "AI-generated" : "Awaiting score"}</span><strong>{report.final_score == null ? "Pending review" : <>{displayScore(report.final_score)}<small>/10</small></>}</strong></div>
+        <div className="report-summary-item report-final-score"><span>Final displayed score · {report.teacher_score != null ? "Teacher-assigned" : report.score_source === "TEACHER" ? "Includes teacher-assigned question scores" : report.score_source === "AI_AUDIO" ? "AI-generated" : "Awaiting score"}</span><strong>{report.final_score == null ? (report.report_status === "PROCESSING" ? "Processing" : "AI score unavailable") : <>{displayScore(report.final_score)}<small>/10</small></>}</strong></div>
         {report.score_source === "TEACHER" && <div className="report-summary-item"><span>AI-generated score</span><strong>{report.ai_final_score == null ? "Not available" : <>{displayScore(report.ai_final_score)}<small>/10</small></>}</strong></div>}
         {report.teacher_score != null && <div className="report-summary-item"><span>Overall teacher score</span><strong>{displayScore(report.teacher_score)}<small>/10</small></strong></div>}
-        <div className="report-summary-item"><span>Content score</span><strong>{report.score_summary?.content_score == null ? "Not evaluated" : <>{displayScore(report.score_summary.content_score)}<small>/10 · {report.score_summary.content_score_count} answers</small></>}</strong></div>
+        <div className="report-summary-item"><span>Content score</span><strong>{report.score_summary?.content_score == null ? "AI score unavailable" : <>{displayScore(report.score_summary.content_score)}<small>/10 · {report.score_summary.answers_scored}/{report.score_summary.answers_total} answers scored</small></>}</strong></div>
         <div className="report-summary-item"><span>Delivery score</span><strong>{report.score_summary?.delivery_score == null ? "Not evaluated" : <>{displayScore(report.score_summary.delivery_score)}<small>/10 · {report.score_summary.delivery_score_count} answers</small></>}</strong></div>
         <div className="report-summary-item"><span>Questions answered</span><strong>{answeredCount}<small> / {questions.length}</small></strong></div>
         </div>
@@ -853,11 +852,11 @@ function ReportPage() {
               <span className={`report-question-status report-question-status-${state}`}>{stateLabel}</span><span className={`report-chevron ${isExpanded ? "is-open" : ""}`} aria-hidden="true">⌄</span>
             </button>
             {isExpanded && <div id={`question-detail-${id}`} className="report-question-detail">
-              {q.analysis_status?.status !== "COMPLETE" && <p className="report-review-notice">{q.analysis_status?.status?.replaceAll("_", " ") || "ANALYSIS STATUS UNAVAILABLE"}: {q.analysis_status?.reason || "No explanation is available."}</p>}
-              {q.needs_review && q.evaluation?.review_reason && <section className="report-review-notice"><strong>Teacher review required</strong><p>{q.evaluation.review_reason.replaceAll("_", " ")}</p></section>}
+              {canReview && q.analysis_status?.status !== "COMPLETE" && <p className="report-review-notice">{q.analysis_status?.status?.replaceAll("_", " ") || "ANALYSIS STATUS UNAVAILABLE"}: {q.analysis_status?.reason || "No explanation is available."}</p>}
+              {canReview && q.needs_review && q.evaluation?.review_reason && <section className="report-review-notice"><strong>Teacher review required</strong><p>{q.evaluation.review_reason.replaceAll("_", " ")}</p></section>}
               {Object.entries(q.evaluation?.provider_results || {}).map(([provider, assessment]) => <section className="report-feedback" key={provider}><span className="eyebrow">{provider} assessment: {assessment.content_score == null ? "Unavailable" : `${displayScore(assessment.content_score)}/10`}</span><p>{assessment.model || provider}{assessment.status ? ` ? ${assessment.status.replaceAll("_", " ")}` : ""}</p><p>{assessment.feedback}</p>{assessment.review_reason && <p>Review reason: {assessment.review_reason.replaceAll("_", " ")}</p>}{assessment.correct_explanation && <p><b>Suggested explanation:</b> {assessment.correct_explanation}</p>}</section>)}
               {!aiEvaluationAvailable && <section className="report-review-notice"><strong>Automated content evaluation unavailable.</strong><p>{q.evaluation?.error || "This answer requires teacher review. Available delivery analysis is shown separately."}</p></section>}
-              {aiEvaluationAvailable && q.evaluation?.feedback && <section className="report-feedback"><span className="eyebrow">AI SUMMARY</span><p>{q.evaluation.feedback}</p></section>}
+              {aiEvaluationAvailable && q.evaluation?.feedback && <section className="report-feedback"><span className="eyebrow">AI EVALUATED{q.evaluation.score_provider ? ` · ${q.evaluation.score_provider}` : ""}</span><p>{q.evaluation.feedback}</p></section>}
               {aiEvaluationAvailable && q.evaluation?.overall_explanation && <section className="report-feedback"><span className="eyebrow">GENERAL CONTENT SCORE · {displayScore(q.content_score)}/10</span><p>{q.evaluation.overall_explanation}</p>{q.evaluation.overall_evidence && <p><b>Transcript evidence:</b> “{q.evaluation.overall_evidence}”</p>}</section>}
               {aiEvaluationAvailable && (q.evaluation?.technical_accuracy || q.evaluation?.missing_concepts?.length > 0 || q.evaluation?.correct_explanation) && <section className="report-feedback"><span className="eyebrow">ANSWER REVIEW</span>{q.evaluation.technical_accuracy && <p><b>Technical accuracy:</b> {q.evaluation.technical_accuracy}</p>}{q.evaluation.missing_concepts?.length > 0 && <p><b>Missing concepts:</b> {q.evaluation.missing_concepts.join(", ")}</p>}{q.evaluation.correct_explanation && <p><b>Suggested explanation:</b> {q.evaluation.correct_explanation}</p>}</section>}
               {aiEvaluationAvailable && <div className="report-feedback-columns">{q.evaluation?.strengths?.length > 0 && <section className="report-feedback-positive"><h3>Strengths</h3><ul>{q.evaluation.strengths.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></section>}{q.evaluation?.weaknesses?.length > 0 && <section className="report-feedback-growth"><h3>Areas to improve</h3><ul>{q.evaluation.weaknesses.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></section>}</div>}
@@ -1017,13 +1016,14 @@ function InterviewPage() {
   useEffect(() => {
     const hasUnfinishedAnswers = (session?.answer_processing?.pending || 0) > 0
       || (session?.answer_processing?.retryable_failures || 0) > 0;
-    if (session?.status !== "PROCESSING" && !hasUnfinishedAnswers) return undefined;
+    const durationRunning = session?.status === "IN_PROGRESS" && Boolean(session?.duration_deadline_at);
+    if (session?.status !== "PROCESSING" && !hasUnfinishedAnswers && !durationRunning) return undefined;
     let active = true;
     const refresh = () => api(`/interviews/${interviewId}`)
       .then((data) => { if (active) setSession(data); })
       .catch((err) => { if (active) setError(err.message); });
     refresh();
-    const timer = window.setInterval(refresh, 1800);
+    const timer = window.setInterval(refresh, durationRunning ? 1000 : 1800);
     return () => { active = false; window.clearInterval(timer); };
   }, [interviewId, session?.status, session?.answer_processing?.pending, session?.answer_processing?.retryable_failures]);
 
@@ -1058,7 +1058,18 @@ function InterviewPage() {
   }, [cameraEnabled]);
 
   useEffect(() => {
-    if (["PROCESSING", "COMPLETED", "CANCELLED"].includes(session?.status)) stopCamera();
+    if (["PROCESSING", "COMPLETED", "CANCELLED"].includes(session?.status)) {
+      stopCamera();
+      cancelSpeech();
+      if (recorderRef.current?.state === "recording" || recorderRef.current?.state === "paused") {
+        recorderRef.current.stop();
+      } else {
+        streamRef.current?.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
+      setRecording(false);
+      setRecordingPaused(false);
+    }
   }, [session?.status]);
 
   useEffect(() => {
@@ -1495,6 +1506,10 @@ function InterviewPage() {
   const progress = session?.total_questions ? (session.completed_questions / session.total_questions) * 100 : 0;
   const isScheduled = session?.status === "SCHEDULED";
   const isComplete = session?.status === "COMPLETED";
+  const secondsLeft = session?.remaining_seconds;
+  const countdown = secondsLeft == null
+    ? ""
+    : `${String(Math.floor(secondsLeft / 60)).padStart(2, "0")}:${String(secondsLeft % 60).padStart(2, "0")}`;
   const visualizerState = error || speechError || cameraError
     ? "error"
     : interviewPaused
@@ -1542,7 +1557,7 @@ function InterviewPage() {
           </aside>
 
           <section className="interview-conversation">
-            <header className="conversation-header"><div><span className="rail-kicker">YOUR INTERVIEW</span><h1>{session?.template_title || "Interview practice"}</h1><p>Facilitated by {session?.teacher_name || "your campus teacher"}</p></div><span className="privacy-chip">◈ Private session</span></header>
+            <header className="conversation-header"><div><span className="rail-kicker">YOUR INTERVIEW</span><h1>{session?.template_title || "Interview practice"}</h1><p>Facilitated by {session?.teacher_name || "your campus teacher"}</p></div><div className="conversation-header-badges">{session?.status === "IN_PROGRESS" && countdown && <span className={`interview-time-limit${secondsLeft <= 60 ? " is-low" : ""}`} role="timer" aria-live="off">Time remaining {countdown}</span>}<span className="privacy-chip">◈ Private session</span></div></header>
             {session && <div className="conversation-progress"><div className="rail-progress-copy"><span>Question progress</span><strong>{session?.completed_questions || 0} / {session?.total_questions || 0}</strong></div><div className="progress-track"><span style={{ width: `${progress}%` }} /></div></div>}
             {isScheduled && (
               <div className="consent-panel">
@@ -1589,7 +1604,7 @@ function InterviewPage() {
               <span className="interview-processing-spinner" aria-hidden="true" />
               <div className="step-label">FINALIZING YOUR INTERVIEW</div>
               <h2>Your answers are being reviewed.</h2>
-              <p>Transcription, audio analysis, and evaluation run in the background. This page updates when the report is ready.</p>
+              <p>{session.time_limit_reached ? "The template time limit ended. Submitted answers are being processed and unanswered questions are marked for teacher review." : "Transcription, audio analysis, and evaluation run in the background. This page updates when the report is ready."}</p>
               <div className="interview-processing-counts">
                 <span><strong>{session.answer_processing?.successfully_evaluated || 0}</strong> evaluated</span>
                 <span><strong>{session.answer_processing?.pending || 0}</strong> processing</span>

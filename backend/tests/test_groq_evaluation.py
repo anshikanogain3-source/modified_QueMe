@@ -1,6 +1,7 @@
 """Run the shared flow regressions with Groq, plus mocked HTTP transport checks."""
 import io
 import json
+import socket
 from unittest.mock import patch
 from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
@@ -43,7 +44,8 @@ class GroqEvaluationTests(shared.SequentialEvaluationTests):
 
     def test_http_failure_classification_and_sanitization(self):
         for status, code, message, reason, retry in [
-            (401, "invalid_api_key", "secret", "groq_credentials_invalid", False),
+            (401, "invalid_api_key", "secret", "groq_authentication_failed", False),
+            (403, "model_not_accessible", "model access denied", "groq_access_denied", False),
             (429, "insufficient_quota", "private", "groq_quota_exhausted", False),
             (429, "rate_limit_exceeded", "Rate limit reached on tokens per day (TPD)", "groq_quota_exhausted", False),
             (429, "rate_limit_exceeded", "Requests per day (RPD) exhausted", "groq_quota_exhausted", False),
@@ -57,9 +59,17 @@ class GroqEvaluationTests(shared.SequentialEvaluationTests):
                     with self.assertRaises(ProviderError) as caught:
                         groq_generate("private transcript", format_schema={}, num_predict=700)
                 self.assertEqual((str(caught.exception), caught.exception.retryable), (reason, retry))
+                if status in (401, 403):
+                    self.assertEqual(caught.exception.status_code, status)
         with patch("queme.services.assessment.urlopen", side_effect=URLError("private")):
             with self.assertRaises(ProviderError) as caught:
                 groq_generate("text", format_schema={}, num_predict=700)
+            self.assertEqual(caught.exception.code, "groq_connection_error")
+            self.assertTrue(caught.exception.retryable)
+        with patch("queme.services.assessment.urlopen", side_effect=URLError(socket.timeout("private"))):
+            with self.assertRaises(ProviderError) as caught:
+                groq_generate("text", format_schema={}, num_predict=700)
+            self.assertEqual(caught.exception.code, "groq_timeout")
             self.assertTrue(caught.exception.retryable)
 
     def test_daily_quota_is_persisted_and_report_reopens(self):
@@ -82,7 +92,8 @@ class GroqEvaluationTests(shared.SequentialEvaluationTests):
         self.assertEqual(saved["ollama"]["content_score"], 8)
         self.assertEqual(saved["groq"]["status"], "UNAVAILABLE")
         self.assertEqual(saved["groq"]["review_reason"], "groq_quota_exhausted")
-        self.assertIsNone(report["final_score"])
+        self.assertIsNotNone(report["final_score"])
+        self.assertEqual(report["questions"][0]["evaluation"]["score_provider"], "ollama")
 
     def test_groq_refusal_incomplete_and_missing_key(self):
         for choice, reason in [

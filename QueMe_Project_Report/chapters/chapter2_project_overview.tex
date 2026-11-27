@@ -1,0 +1,25 @@
+\chapter{Project Overview}
+\section{Project Description}
+QueMe is an institution-oriented interview practice platform. It supports preparation through scheduled and assigned interviews, and informal rapid-fire question practice. The teacher creates reusable material and assigns it. The student records responses in a browser. The administration workspace controls user approval, academic groupings, reports, analytics, and scoring settings. The implementation is a client-server application; runtime records are loaded through the API rather than embedded as a fixed frontend dataset.
+\section{Vision and Purpose}
+The purpose is to make structured practice repeatable and reviewable. A recorded response can be revisited with its transcript and available analysis. Teachers can compare work against explicit criteria and retain feedback. Automation is used to assist practice, while reports explicitly frame AI feedback as decision support rather than a final institutional judgment.
+\section{Project Objectives}
+The system aims to centralize the preparation cycle: author material once, assemble ordered interview templates, assign by learner or class group, accept recorded answers, process work in the background, and return a report for student learning and teacher review. It also aims to retain operational history for assignment email delivery and processing jobs, and protect role-sensitive endpoints through bearer-token authentication and ownership checks.
+\section{Scope of the Project}
+The implemented scope includes student/teacher registration, admin approval, sign-in and password reset; student interview lists, consent, recording and reports; question/rubric/template management; individual and class assignments; optional scheduling and assignment email history; transcription, audio analysis and AI evaluation; teacher review and score override; admin reports and analytics; PDF and spreadsheet exports; and local, S3, or R2-compatible storage configuration. The current interview room requires a live camera preview before recording, but camera video remains local only: it is not recorded, uploaded, or analyzed.
+
+The system does not claim to provide automated hiring decisions, a validated psychometric instrument, predictive candidate ranking, or guaranteed speech recognition. Live provider availability depends on external/local configuration. University deployment, institutional identity integration, and production scale are outside what the code alone proves.
+\section{Target Users}
+\begin{table}[htbp]\centering\small
+\caption{Role-wise QueMe capabilities verified in the application}\label{tab:roles}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.1cm}XX}
+\toprule Role & Main implemented capabilities & Access boundary\\\midrule
+Student & View assignments and expiry; consent and start sessions; record, replay, re-record, skip or finish; inspect progress, feedback, transcripts and reports; export own report. & Own assignments and authorized reports/audio.\\
+Teacher & Manage question bank, rubrics and templates; assign to a student or class group; manage notification history; review interviews, comment and override scores; inspect student reports and analytics. & Teacher-owned content and assigned interviews, subject to API ownership checks.\\
+Admin & Approve/reject accounts; manage users and academic groups; view campus reports and analytics; configure score weights; export institutional reports. & Administrative endpoints require admin role.\\
+\bottomrule\end{tabularx}\end{table}
+\section{Major Features and Functional Overview}
+An assignment copies ordered question and rubric references into interview-specific records, preserving the assessment context. A student begins only after consent and before the expiry boundary. Audio submission persists the recording and a job record; a worker later performs transcription, audio analysis, and evaluation. Report generation distinguishes unavailable scores from zero and marks incomplete or uncertain answers for teacher review. Teachers can enter remarks and score overrides; exports use stored outcomes rather than re-running models.
+\section{Project Limitations}
+The default development database is SQLite, and the queue is processed by one worker per installation under an operating-system lock. Transcription and inference depend on installed models, compute resources, and service availability. Generated questions and evaluations need review. Audio-derived measures such as pauses or speaking rate are descriptive features, not direct measures of confidence or communication quality. A clean PDF screenshot set was not found in the repository; the report therefore uses insertion placeholders rather than simulated product screens.
+

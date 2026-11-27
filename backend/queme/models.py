@@ -158,6 +158,7 @@ class Interview(db.Model):
     teacher_id = db.Column(db.Integer, db.ForeignKey("users.user_id"))
     template_id = db.Column(db.Integer, db.ForeignKey("interview_templates.template_id"))
     scheduled_at = db.Column(db.DateTime)
+    expires_at = db.Column(db.DateTime)
     started_at = db.Column(db.DateTime)
     ended_at = db.Column(db.DateTime)
     status = db.Column(db.String(20), default="SCHEDULED")
@@ -186,7 +187,8 @@ class Interview(db.Model):
             "teacher_name": self.teacher.full_name if self.teacher else None,
             "template_id": self.template_id,
             "template_title": self.template.title if self.template else None,
-            "scheduled_at": self.scheduled_at.isoformat() if self.scheduled_at else None,
+            "scheduled_at": self.scheduled_at.isoformat() + "Z" if self.scheduled_at else None,
+            "expires_at": self.expires_at.isoformat() + "Z" if self.expires_at else None,
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "ended_at": self.ended_at.isoformat() if self.ended_at else None,
             "status": self.status,
@@ -408,3 +410,24 @@ class SystemSetting(db.Model):
     __tablename__ = "system_settings"
     key = db.Column(db.String(50), primary_key=True)
     value = db.Column(db.String(100), nullable=False)
+
+
+class AssignmentNotification(db.Model):
+    __tablename__ = "assignment_notifications"
+    notification_id = db.Column(db.Integer, primary_key=True)
+    assignment_id = db.Column(db.Integer, db.ForeignKey("interviews.interview_id"), nullable=False)
+    student_id = db.Column(db.Integer, db.ForeignKey("users.user_id"), nullable=False)
+    recipient_email = db.Column(db.String(150), nullable=False)
+    notification_type = db.Column(db.String(40), nullable=False, default="ASSIGNMENT")
+    status = db.Column(db.String(20), nullable=False, default="PENDING")
+    attempt_count = db.Column(db.Integer, nullable=False, default=0)
+    last_attempt_at = db.Column(db.DateTime)
+    sent_at = db.Column(db.DateTime)
+    failure_reason = db.Column(db.String(500))
+    attempt_history = db.Column(db.JSON, nullable=False, default=list)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint("assignment_id", "notification_type", name="uq_assignment_notification_type"),)
+
+    assignment = db.relationship("Interview")
+    student = db.relationship("User")

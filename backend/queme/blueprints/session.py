@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import math
 from pathlib import Path
 from random import sample
@@ -28,6 +28,39 @@ ALLOWED_AUDIO_TYPES = {
 def _student_interview(interview_id):
     interview = Interview.query.filter_by(interview_id=interview_id, student_id=g.user.user_id).first()
     return interview
+
+
+def _is_expired(interview):
+    return bool(interview.expires_at and datetime.utcnow() >= interview.expires_at)
+
+
+def _duration_deadline(interview):
+    duration = interview.template.duration_minutes if interview.template else None
+    if interview.started_at is None or not duration:
+        return None
+    return interview.started_at + timedelta(minutes=duration)
+
+
+def _finish_if_time_limit_reached(interview, now=None):
+    deadline = _duration_deadline(interview)
+    if interview.status != "IN_PROGRESS" or deadline is None or (now or datetime.utcnow()) < deadline:
+        return False
+
+    questions = sorted(interview.questions, key=lambda row: row.question_order)
+    index = min(max(interview.current_index or 0, 0), len(questions))
+    for question in questions[index:]:
+        if question.answer_audio_path:
+            continue
+        question.needs_review = True
+        if question.evaluation_json is None:
+            question.evaluation_json = {
+                "needs_teacher_review": True,
+                "feedback": "Not answered before the interview time limit ended.",
+            }
+    interview.current_index = len(questions)
+    interview.status = "PROCESSING"
+    interview.ended_at = deadline
+    return True
 
 
 @bp.get("/rapidfire/questions")
@@ -60,16 +93,27 @@ def _session_payload(interview):
     questions = sorted(interview.questions, key=lambda row: row.question_order)
     total = len(questions)
     index = min(max(interview.current_index or 0, 0), total)
-    current = questions[index] if interview.status == "IN_PROGRESS" and index < total else None
+    current = questions[index] if interview.status == "IN_PROGRESS" and index < total and not _is_expired(interview) else None
+    deadline = _duration_deadline(interview)
+    remaining_seconds = (
+        max(0, math.ceil((deadline - datetime.utcnow()).total_seconds()))
+        if deadline and interview.status == "IN_PROGRESS" else None
+    )
     return {
         "interview_id": interview.interview_id,
         "template_id": interview.template_id,
         "template_title": interview.template.title if interview.template else "Interview",
         "teacher_name": interview.teacher.full_name if interview.teacher else None,
         "status": interview.status,
-        "scheduled_at": interview.scheduled_at.isoformat() if interview.scheduled_at else None,
+        "expires_at": interview.expires_at.isoformat() + "Z" if interview.expires_at else None,
+        "expired": _is_expired(interview),
+        "scheduled_at": interview.scheduled_at.isoformat() + "Z" if interview.scheduled_at else None,
         "started_at": interview.started_at.isoformat() if interview.started_at else None,
         "ended_at": interview.ended_at.isoformat() if interview.ended_at else None,
+        "duration_minutes": interview.template.duration_minutes if interview.template else None,
+        "duration_deadline_at": deadline.isoformat() + "Z" if deadline else None,
+        "remaining_seconds": remaining_seconds,
+        "time_limit_reached": bool(deadline and interview.ended_at == deadline),
         "consent_given": bool(interview.consent_given),
         "current_index": index,
         "completed_questions": index,
@@ -262,6 +306,8 @@ def get_interview_session(interview_id):
     interview = _student_interview(interview_id)
     if interview is None:
         return api_error("Interview not found.", "interview_not_found", 404)
+    if _finish_if_time_limit_reached(interview):
+        db.session.commit()
     return jsonify(_session_payload(interview))
 
 
@@ -271,6 +317,11 @@ def start_interview(interview_id):
     interview = _student_interview(interview_id)
     if interview is None:
         return api_error("Interview not found.", "interview_not_found", 404)
+    if _finish_if_time_limit_reached(interview):
+        db.session.commit()
+        return api_error("The template time limit has ended.", "interview_time_limit_reached", 409)
+    if _is_expired(interview):
+        return api_error("This interview expired at midnight and can no longer be continued.", "interview_expired", 409)
     data = json_object()
     if data is None or data.get("consent") is not True:
         return api_error("Explicit consent is required before the interview can begin.", "consent_required", 400)
@@ -296,6 +347,11 @@ def submit_answer(interview_id, interview_question_id):
     interview = _student_interview(interview_id)
     if interview is None:
         return api_error("Interview not found.", "interview_not_found", 404)
+    if _finish_if_time_limit_reached(interview):
+        db.session.commit()
+        return api_error("The template time limit has ended. Unanswered questions were submitted for review.", "interview_time_limit_reached", 409)
+    if _is_expired(interview):
+        return api_error("This interview expired at midnight and can no longer be continued.", "interview_expired", 409)
     question = InterviewQuestion.query.filter_by(
         interview_question_id=interview_question_id,
         interview_id=interview.interview_id,
@@ -369,6 +425,14 @@ def submit_answer(interview_id, interview_question_id):
         current_app.logger.exception("Unable to store interview answer audio")
         return api_error("Audio could not be stored. Please try again.", "audio_storage_unavailable", 503)
 
+    if _finish_if_time_limit_reached(interview):
+        try:
+            storage.delete(saved_path)
+        except Exception:
+            current_app.logger.exception("Unable to clean up an answer uploaded after the time limit")
+        db.session.commit()
+        return api_error("The template time limit ended before this answer could be submitted.", "interview_time_limit_reached", 409)
+
     enqueue_answer(question, submission_id, saved_path)
     reference_question, reference_score = latest_completed_evaluation(interview)
     _select_next_assigned_question(
@@ -418,6 +482,11 @@ def advance_question(interview_id):
     interview = _student_interview(interview_id)
     if interview is None:
         return api_error("Interview not found.", "interview_not_found", 404)
+    if _finish_if_time_limit_reached(interview):
+        db.session.commit()
+        return api_error("The template time limit has ended. Unanswered questions were submitted for review.", "interview_time_limit_reached", 409)
+    if _is_expired(interview):
+        return api_error("This interview expired at midnight and can no longer be continued.", "interview_expired", 409)
     if interview.status != "IN_PROGRESS":
         return api_error("Interview is not in progress.", "invalid_interview_state", 409)
     data = json_object()

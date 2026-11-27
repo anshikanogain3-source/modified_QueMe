@@ -716,6 +716,12 @@ def _evaluate_provider(payload: dict, *, correlation_id=None, provider="ollama")
         )
         return normalize_assessment(result)
     except Exception as exc:
+        if isinstance(exc, ProviderError):
+            logger.warning(
+                "AI answer provider failed correlation_id=%s provider=%s model=%s reason=%s http_status=%s retryable=%s duration_ms=%d",
+                correlation_id or "-", provider, provider_model(provider), exc.code, exc.status_code, exc.retryable,
+                int((time.monotonic() - evaluation_started) * 1000),
+            )
         logger.warning(
             "AI answer evaluation failed correlation_id=%s duration_ms=%d error_type=%s",
             correlation_id or "-",

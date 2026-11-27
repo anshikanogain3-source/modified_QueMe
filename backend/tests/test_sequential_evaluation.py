@@ -83,6 +83,28 @@ class SequentialEvaluationTests(unittest.TestCase):
         self.assertEqual(result["content_score"], 8)
         self.assertFalse(result["needs_teacher_review"])
 
+    def test_both_providers_unavailable_withholds_score_and_records_reason(self):
+        with patch("queme.services.llm._generate", side_effect=RuntimeError("connection unavailable")) as local, patch(
+            self.provider_path, side_effect=ProviderError(self.second_provider + "_access_denied")
+        ) as remote:
+            result = evaluate_answer(self.payload)
+        self.assertIsNone(result["content_score"])
+        self.assertTrue(result["needs_teacher_review"])
+        self.assertEqual(result["review_reason"], "provider_unavailable")
+        self.assertEqual(local.call_count, 1)
+        self.assertEqual(remote.call_count, 1)
+
+    def test_both_providers_unavailable_withholds_score_and_records_reason(self):
+        with patch("queme.services.llm._generate", side_effect=RuntimeError("connection unavailable")) as local, patch(
+            self.provider_path, side_effect=ProviderError(self.second_provider + "_access_denied")
+        ) as remote:
+            result = evaluate_answer(self.payload)
+        self.assertIsNone(result["content_score"])
+        self.assertTrue(result["needs_teacher_review"])
+        self.assertEqual(result["review_reason"], "provider_unavailable")
+        self.assertEqual(local.call_count, 1)
+        self.assertEqual(remote.call_count, 1)
+
     def test_worker_agreement_report_and_teacher_override(self):
         q, _, _ = self.run_job(assessment(self.text), assessment(self.text, 9))
         self.assertEqual(q.content_score, 8)
@@ -91,6 +113,8 @@ class SequentialEvaluationTests(unittest.TestCase):
         report = self.report()
         self.assertIn("Demonstrated", report["questions"][0]["evaluation"]["feedback"])
         token = make_token(db.session.get(Interview, self.interview_id).teacher)
+        interviews = self.app.test_client().get("/api/interviews", headers={"Authorization": "Bearer " + token})
+        self.assertEqual(interviews.json[0]["teacher_review_status"], "AI_EVALUATED")
         response = self.app.test_client().patch(f"/api/interviews/{self.interview_id}/report",
             headers={"Authorization": "Bearer " + token}, json={"teacher_score": 9.25, "teacher_remark": "Reviewed"})
         self.assertEqual(response.json["final_score"], 9.25)
@@ -112,11 +136,52 @@ class SequentialEvaluationTests(unittest.TestCase):
         q, _, _ = self.run_job(assessment(self.text, 8, "correct"), assessment(self.text, 8))
         self.assertEqual(q.evaluation_json["review_reason"], "provider_disagreement")
 
-    def test_quota_keeps_local_assessment_and_ends_in_review(self):
+    def test_quota_uses_valid_local_assessment_without_outage_review(self):
         q, _, _ = self.run_job(assessment(self.text), ProviderError(self.second_provider + "_quota_exhausted"))
-        self.assertEqual(q.processing_job.status, "NEEDS_REVIEW")
+        self.assertEqual(q.processing_job.status, "COMPLETED")
         self.assertEqual(q.evaluation_json["provider_results"]["ollama"]["content_score"], 8)
-        self.assertIsNone(self.report()["final_score"])
+        self.assertEqual(float(q.content_score), 8)
+        self.assertFalse(q.needs_review)
+        self.assertIsNotNone(self.report()["final_score"])
+
+    def test_either_single_provider_score_is_published_including_zero(self):
+        for successful_provider, score in (("ollama", 8), (self.second_provider, 0)):
+            with self.subTest(provider=successful_provider):
+                category = "incorrect" if score == 0 else "partial"
+                local = assessment(self.text, score, category)
+                remote = assessment(self.text, score, category)
+                if successful_provider == "ollama":
+                    local_patch = patch("queme.services.llm._generate", return_value=json.dumps(local))
+                    remote_patch = patch(self.provider_path, side_effect=ProviderError(self.second_provider + "_access_denied"))
+                else:
+                    local_patch = patch("queme.services.llm._generate", side_effect=RuntimeError("Local Ollama connection unavailable"))
+                    remote_patch = patch(self.provider_path, return_value=json.dumps(remote))
+                with local_patch as local_call, remote_patch as remote_call:
+                    result = evaluate_answer(self.payload)
+                self.assertEqual(result["content_score"], score)
+                self.assertEqual(result["score_provider"], successful_provider)
+                self.assertEqual(result["retryable"], successful_provider != "ollama")
+                self.assertEqual(local_call.call_count, 1)
+                self.assertEqual(remote_call.call_count, 1)
+                if score == 0:
+                    self.assertEqual(result["accuracy_category"], "incorrect")
+
+    def test_unreliable_transcript_and_provider_disagreement_still_withhold(self):
+        uncertain = assessment(self.text, 0, "uncertain")
+        uncertain["credited_concepts"] = []
+        uncertain["needs_teacher_review"] = True
+        with patch("queme.services.llm._generate", return_value=json.dumps(uncertain)), patch(
+            self.provider_path, return_value=json.dumps(assessment(self.text, 7))
+        ):
+            result = evaluate_answer(self.payload)
+        self.assertIsNone(result["content_score"])
+        self.assertEqual(result["review_reason"], "provider_unavailable")
+        with patch("queme.services.llm._generate", return_value=json.dumps(assessment(self.text, 8))), patch(
+            self.provider_path, return_value=json.dumps(assessment(self.text, 6))
+        ):
+            result = evaluate_answer(self.payload)
+        self.assertIsNone(result["content_score"])
+        self.assertEqual(result["review_reason"], "provider_disagreement")
 
     def test_retry_reuses_committed_provider_and_restart_resumes(self):
         q, local, _ = self.run_job(assessment(self.text), ProviderError(self.second_provider + "_rate_limit", True))

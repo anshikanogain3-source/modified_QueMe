@@ -1,6 +1,31 @@
 # QueMe
 
-QueMe is a campus virtual interview assistant. The backend is a Flask REST API. SQLite is the default database; PostgreSQL can be selected with `DATABASE_URL`.
+QueMe is a campus interview-practice website for students, teachers, and administrators. Teachers create question banks and rubrics, build timed interview templates, assign practice to students, and track assignment emails. Students record answers and review feedback. Administrators manage accounts, class groups, reports, and scoring settings. The backend is a Flask REST API. SQLite is used by default; PostgreSQL can be selected with `DATABASE_URL`.
+
+## Website features
+
+### Students
+
+- View scheduled, in-progress, expired, and completed interview assignments.
+- Start an interview after giving recording consent, answer with browser audio recording, listen back, re-record, skip, or finish early.
+- See an interview countdown when the teacher's template has a time limit. The limit begins when the interview starts; when it runs out, the interview closes and unanswered questions are sent for teacher review.
+- See each assignment's expiry in India Standard Time. Assignments expire at midnight Asia/Kolkata on the assigned date; the API blocks starts and submissions at or after expiry.
+- Review completed reports, recordings, progress, feedback, and rapid-fire practice questions.
+
+### Teachers
+
+- Author, edit, deactivate, search, and filter reusable questions by type and topic. AI-generated drafts inherit their requested topic when saved to the question bank.
+- Create rubrics and templates with ordered questions, optional instructions, and an optional time limit from 1 to 600 minutes.
+- Assign templates to an individual student or an active class group, optionally schedule a date/time, and choose whether to email assigned students (enabled by default).
+- Track assignment email status in **Email History**, search by student name/email, filter by interview or status, sort by time, inspect failure reasons, and retry failed messages.
+- Review submitted interviews, add comments, and set score overrides.
+
+### Administrators
+
+- Approve or reject student and teacher accounts; manage course/class groups.
+- Review campus analytics and reports, set content/delivery score weights, and download report exports.
+
+Email delivery requires SMTP configuration. A failed email does not undo an assignment; delivery status and retry attempts are retained in the database. Automated answer transcription and evaluation use the configured backend services; teachers can review answers when an automated result is unavailable.
 
 ## Development Setup & Running Commands
 
@@ -44,7 +69,7 @@ Activate the environment in every backend terminal. On Linux, `.venv/bin/python`
 
 Edit the root `.env` and set `SECRET_KEY` to the generated secret, plus `ADMIN_EMAIL` and `ADMIN_PASSWORD` (at least 12 characters). Keep these private. Root `.env` is loaded first, then `backend/.env` supplies any unset values; existing process environment variables take precedence.
 
-With no `DATABASE_URL`, the database is `backend/queme.db`. PostgreSQL is optional. Relative `STORAGE_LOCAL_DIR` and `LOG_DIR` values resolve from `backend/`, regardless of your terminal's current directory. Prefer portable relative paths such as `uploads` and `logs`. For absolute paths, use the current machine's path, for example `/srv/queme/uploads` on Linux or `C:/QueMe/uploads` on Windows. Do not reuse Windows drive-letter paths on Linux.
+With no `DATABASE_URL`, the configuration uses `backend/queme.db`. Flask-SQLAlchemy resolves relative SQLite URLs such as `sqlite:///./queme.db` under `backend/instance/`. PostgreSQL is optional. Relative `STORAGE_LOCAL_DIR` and `LOG_DIR` values resolve from `backend/`, regardless of your terminal's current directory. Prefer portable relative paths such as `uploads` and `logs`. For absolute paths, use the current machine's path, for example `/srv/queme/uploads` on Linux or `C:/QueMe/uploads` on Windows. Do not reuse Windows drive-letter paths on Linux.
 
 **Ollama - install separately on each machine:**
 
@@ -127,7 +152,7 @@ cd frontend
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173` (or the URL Vite prints if the port is busy). Vite proxies `/api` to Flask on port 5000. Allow microphone access; speech synthesis voices depend on the operating system and browser. A remotely hosted interview room requires HTTPS for microphone access.
+Open `http://127.0.0.1:5173`. Vite uses this fixed development port and exits with an error if it is already occupied. Set `FRONTEND_URL` to the actual frontend address in the backend environment; use the matching production URL in the production environment. Vite proxies `/api` to Flask on port 5000. Allow microphone access; speech synthesis voices depend on the operating system and browser. A remotely hosted interview room requires HTTPS for microphone access.
 
 ### C. Run the API without Flask's development server
 
@@ -211,13 +236,13 @@ Health checks, model listing, process/port inspection, and log reads only inspec
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `SECRET_KEY` | Yes | Random token signing key, at least 32 characters. |
-| `DATABASE_URL` | No | Omit to use SQLite at `backend/queme.db`; set a PostgreSQL connection URL to use PostgreSQL. |
+| `DATABASE_URL` | No | Omit to use the configured SQLite default; relative SQLite URLs resolve under `backend/instance/`. Set a PostgreSQL connection URL to use PostgreSQL. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First seed | Initial active admin credentials; password must have at least 12 characters. |
 | `ADMIN_FULL_NAME` | No | Display name for the initial admin. |
-| `FRONTEND_ORIGIN` | No | Allowed browser origin; defaults to `http://localhost:5173`. |
+| `FRONTEND_URL` | No | Frontend base URL used for CORS and links in email; defaults to `http://localhost:5173`. Set it to the actual local frontend URL or deployed production URL. |
 | `OLLAMA_BASE_URL` | No | Local Ollama API base; defaults to `http://localhost:11434`. |
 | `OLLAMA_MODEL` | No | Local chat model; defaults to `qwen3:1.7b`. |
-| `SMTP_HOST`, `SMTP_FROM` | For password reset | SMTP server and sender address used to deliver reset links. |
+| `SMTP_HOST`, `SMTP_FROM` | For email | SMTP server and sender address used for password resets and teacher assignment notifications. |
 | `SMTP_PORT` | No | SMTP port; defaults to 587 (STARTTLS). Set `SMTP_USE_SSL=true` for implicit TLS. |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | No | SMTP credentials when authentication is required. |
 | `JWT_EXP_HOURS` | No | Token lifetime; defaults to 24 hours. |
@@ -226,17 +251,18 @@ Health checks, model listing, process/port inspection, and log reads only inspec
 | `STORAGE_LOCAL_DIR` | No | Local answer storage directory; defaults to `backend/uploads`. |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Only for R2 | Cloudflare R2 account, credentials, and bucket. |
 
-Question drafting, answer evaluation, and follow-up generation use the configured local Ollama server. If Ollama is unavailable, the interview can still finish and the report may request teacher review. `faster-whisper` is included in `backend/requirements.txt`; its configured model may download on first use. Local storage is the code default; S3 and R2 are also supported. With `STORAGE_BACKEND=r2`, the four R2 settings above are required, and private answer playback is served through the authenticated API.
+Question drafting and follow-up generation use the configured local Ollama server. Answer evaluation uses Ollama by default; optional sequential modes can add OpenAI or Groq evaluation, as described below. If configured inference or transcription is unavailable, the interview can still finish and the report may request teacher review. `faster-whisper` is included in `backend/requirements.txt`; its configured model may download on first use. Local storage is the code default; S3 and R2 are also supported. With `STORAGE_BACKEND=r2`, the four R2 settings above are required, and private answer playback is served through the authenticated API.
 
 ## Frontend and browser behavior
 
-For dependency installation and daily frontend startup commands, see [Daily startup](#b-daily-startup) above. Open the local Vite address (normally `http://127.0.0.1:5173`). Vite proxies `/api` requests to Flask on port 5000. Use a current Chrome, Edge, or Firefox browser and allow microphone access. Question speech uses the browser's speech synthesis; question text remains visible if speech synthesis is unavailable.
+For dependency installation and daily frontend startup commands, see [Daily startup](#b-daily-startup) above. Open the local Vite address `http://127.0.0.1:5173`. Vite proxies `/api` requests to Flask on port 5000. Use a current Chrome, Edge, or Firefox browser and allow microphone access. Question speech uses the browser's speech synthesis; question text remains visible if speech synthesis is unavailable.
 
-### Role dashboards
+### Role dashboards and website sections
 
-- Students see assigned interviews, continue sessions, and view completed reports and their saved recordings.
-- Teachers see their assigned sessions and can open completed reports to score answers, add per-question or overall remarks, and set per-question or overall score overrides.
-- Admins can approve/reject and filter student/teacher accounts, review campus analytics and reports needing review, adjust score weights, open recent reports, and download per-report or all-report exports.
+- Students can visit `/practice-interviews`, `/rapidfire`, `/my-progress`, and `/feedback`; interview sessions and reports open at `/interviews/<id>` and `/interviews/<id>/report`.
+- Teachers can visit `/teacher/students`, `/teacher/interviews`, `/teacher/evaluations`, `/teacher/question-bank`, `/teacher/rubrics`, and `/teacher/reports`. The interview workspace contains template creation, assignment, and email history.
+- Admins can visit `/admin/users`, `/admin/reports`, `/admin/analytics`, and `/admin/settings`.
+- All roles have a role-specific `/dashboard`. Frontend route restrictions supplement the backend's authentication, role, and ownership checks.
 
 ## Account and admin endpoints
 
@@ -255,9 +281,9 @@ API errors use a JSON object with an `error` message and a stable `code` field. 
 
 - `GET /api/interviews` lists interviews assigned to the signed-in student.
 - `GET /api/interviews/<id>` returns the current session state and question.
-- `POST /api/interviews/<id>/start` requires `{"consent": true}` and moves a scheduled interview into progress.
+- `POST /api/interviews/<id>/start` requires `{"consent": true}` and moves a scheduled interview into progress. If its template sets `duration_minutes`, the countdown starts at this point; the API ends the session when the limit is reached.
 - `POST /api/interviews/<id>/questions/<interview_question_id>/answer` accepts multipart form data with an `audio` file, stores it through the configured storage provider, and queues background transcription, audio analysis, and evaluation. Usable transcripts are evaluated against the assigned rubric with the configured local Ollama model. Unavailable transcription or Ollama leaves the session usable and may flag the answer for teacher review.
-- `POST /api/interviews/<id>/advance` accepts `{"intent":"REPEAT"}`, `{"intent":"SKIP"}`, or `{"intent":"DONE"}` for explicit controls. `REPEAT` keeps the current question, `SKIP` advances one question, and `DONE` ends the interview immediately. Spoken commands are recognized only when the entire transcript matches a supported command phrase.
+- `POST /api/interviews/<id>/advance` accepts `{"intent":"REPEAT"}`, `{"intent":"SKIP"}`, or `{"intent":"DONE"}` for explicit controls. `REPEAT` keeps the current question, `SKIP` advances one question, and `DONE` ends the interview immediately. Spoken commands are recognized only when the entire transcript matches a supported command phrase. The backend also rejects continuation after the assignment's midnight expiry or the template time limit.
 - `GET /api/interviews/<id>/questions/<interview_question_id>/audio` streams a stored answer only to the student, assigned teacher, or admin with an active bearer token.
 - After all queued answers are processed or marked for teacher review, the worker finalizes the interview report. `GET /api/interviews/<id>/report` returns scores, feedback, review flags, and answer details to the student, assigned teacher, or admin. `PATCH` on the same route lets the assigned teacher or admin add remarks and question or overall score overrides.
 - `GET /api/interviews/<id>/report.pdf` and `GET /api/interviews/<id>/report.xlsx` export an individual report for its student, assigned teacher, or admin. `GET /api/admin/reports.xlsx` exports all reports to admins.
@@ -271,11 +297,12 @@ Answer uploads are limited to 25 MB. Reports use `NEEDS_REVIEW` when an answer l
 All authoring routes require an active teacher bearer token.
 
 - Teacher workspace routes: `GET /api/teacher/analytics` returns teacher-scoped interview, student, review, and average-score counts; `GET /api/teacher/students?batch_id=<id>` lists active students in the selected class group for assignment.
-- `GET/POST /api/questions` list/create questions; `GET/PUT/PATCH/DELETE /api/questions/<id>` read or manage a teacher-owned question. Use `POST /api/questions/generate` with `topic`, `question_type`, and `difficulty` to request up to 10 drafts from the configured local Ollama model. In Create interview, teachers review/edit and select drafts; adding selected drafts calls `POST /api/questions/commit-drafts`, which saves them to that teacher's reusable question bank and reuses an existing question when normalized text matches. The returned question IDs are added to the template selection; removing them from that template does not delete library records. If Ollama is unavailable, the endpoint returns `manual_fallback: true` and manual CRUD remains available.
+- `GET/POST /api/questions` list/create questions; `GET/PUT/PATCH/DELETE /api/questions/<id>` read or manage a teacher-owned question. Questions can have up to 20 topic names; the Question Bank filters by topic, type, and text. Use `POST /api/questions/generate` with `topic`, `question_type`, and `difficulty` to request up to 10 drafts from the configured model. Generated drafts carry the requested topic into the question record. In Create interview, teachers review/edit and select drafts; adding selected drafts calls `POST /api/questions/commit-drafts`, which saves them to that teacher's reusable question bank and merges topics when normalized question text reuses an existing record. The returned question IDs are added to the template selection; removing them from that template does not delete library records. If Ollama is unavailable, the endpoint returns `manual_fallback: true` and manual CRUD remains available.
 - `GET/POST /api/rubrics` list/create rubrics; `GET/PUT/PATCH/DELETE /api/rubrics/<id>` read or manage teacher-owned rubrics. The four admin-seeded rubrics are available for use but read-only.
-- `GET/POST /api/templates` list/create templates. A template body includes `title`, optional `description` and `duration_minutes`, and an ordered `questions` array such as `[{"question_id": 12, "rubric_id": 3}]`. Array order becomes question order. Read, update, and delete with `GET/PUT/PATCH/DELETE /api/templates/<id>`.
-- `POST /api/interviews` assigns a teacher-owned template. Send `template_id` and exactly one of `student_id` or `batch_id` (the selected course-semester-year class group); optional `scheduled_at` is ISO-8601. Class-group assignment creates one scheduled interview per active student and copies the ordered template questions and rubrics into each interview. `GET /api/interviews` lists the signed-in teacher's assignments or the signed-in student's assigned interviews.
+- `GET/POST /api/templates` list/create templates. A template body includes `title`, optional `description` and `duration_minutes` (1–600), and an ordered `questions` array such as `[{"question_id": 12, "rubric_id": 3}]`. Array order becomes question order. The optional time limit begins when the student starts the interview. Read, update, and delete with `GET/PUT/PATCH/DELETE /api/templates/<id>`.
+- `POST /api/interviews` assigns a teacher-owned template. Send `template_id` and exactly one of `student_id` or `batch_id` (the selected course-semester-year class group); optional `scheduled_at` is ISO-8601. `send_email_notification` is optional and defaults to `true`. Class-group assignment creates one scheduled interview per active student and copies the ordered template questions and rubrics into each interview. Each assignment expires at the exclusive midnight boundary for its assigned date in Asia/Kolkata; timestamps are stored in UTC. `GET /api/interviews` lists the signed-in teacher's assignments or the signed-in student's assignments, including expiry information.
 - A teacher can cancel a scheduled assignment with `POST /api/interviews/<id>/cancel`. Interviews already in progress or completed cannot be cancelled. Completed sessions link to the existing authorized report/review and PDF/Excel export routes.
+- `GET /api/teacher/assignment-notifications` returns teacher-owned email history. Optional query parameters are `search`, `interview_id`, `status` (`SENT`, `PENDING`, `FAILED`), and `sort` (`latest`, `oldest`). `POST /api/teacher/assignment-notifications/<id>/retry` retries a failed record without creating another history row.
 
 Questions, rubrics, and templates already used in interviews are protected from edits/deletion that could change historical records. Deactivate an old question instead of deleting it.
 

@@ -48,7 +48,8 @@ export function TeacherEvaluations({ user }) {
   const counts = useMemo(() => {
     const pending = interviews.filter((i) => i.teacher_review_status === "PENDING").length;
     const reviewed = interviews.filter((i) => i.teacher_review_status === "REVIEWED").length;
-    return { all: interviews.length, pending, reviewed };
+    const aiEvaluated = interviews.filter((i) => i.teacher_review_status === "AI_EVALUATED").length;
+    return { all: interviews.length, pending, reviewed, aiEvaluated };
   }, [interviews]);
 
   const filteredEvals = useMemo(() => {
@@ -57,6 +58,8 @@ export function TeacherEvaluations({ user }) {
       list = list.filter((i) => i.teacher_review_status === "PENDING");
     } else if (evalFilter === "reviewed") {
       list = list.filter((i) => i.teacher_review_status === "REVIEWED");
+    } else if (evalFilter === "ai_evaluated") {
+      list = list.filter((i) => i.teacher_review_status === "AI_EVALUATED");
     }
 
     if (searchTerm.trim()) {
@@ -118,6 +121,15 @@ export function TeacherEvaluations({ user }) {
             >
               Reviewed <span className="tab-count">{counts.reviewed}</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={evalFilter === "ai_evaluated"}
+              className={`filter-tab${evalFilter === "ai_evaluated" ? " active" : ""}`}
+              onClick={() => setEvalFilter("ai_evaluated")}
+            >
+              AI evaluated <span className="tab-count">{counts.aiEvaluated}</span>
+            </button>
           </div>
 
           <div className="toolbar-status">
@@ -166,6 +178,7 @@ export function TeacherEvaluations({ user }) {
                 <tbody>
                   {filteredEvals.map((item) => {
                     const isReviewed = item.teacher_review_status === "REVIEWED";
+                    const isAiEvaluated = item.teacher_review_status === "AI_EVALUATED";
                     const dateFormatted = item.ended_at
                       ? new Date(item.ended_at).toLocaleDateString([], {
                           dateStyle: "medium",
@@ -194,6 +207,8 @@ export function TeacherEvaluations({ user }) {
                         <td>
                           {isReviewed ? (
                             <span className="status-pill status-completed">Reviewed</span>
+                          ) : isAiEvaluated ? (
+                            <span className="status-pill status-completed">AI evaluated</span>
                           ) : (
                             <span className="status-pill status-in_progress">Needs Review</span>
                           )}
@@ -202,12 +217,12 @@ export function TeacherEvaluations({ user }) {
                           <button
                             type="button"
                             className={`button button-small ${
-                              isReviewed ? "button-outline" : "button-primary"
+                              isReviewed || isAiEvaluated ? "button-outline" : "button-primary"
                             }`}
                             onClick={() => navigate(`/interviews/${item.interview_id}/report`)}
                           >
                             <FileBarChart2 size={13} />
-                            <span>{isReviewed ? "View Report" : "Review & Score"}</span>
+                            <span>{isReviewed || isAiEvaluated ? "View Report" : "Review & Score"}</span>
                             <ArrowRight size={12} />
                           </button>
                         </td>

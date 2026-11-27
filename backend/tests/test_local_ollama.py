@@ -20,7 +20,7 @@ class LocalOllamaTests(unittest.TestCase):
             "SQLALCHEMY_DATABASE_URI": "sqlite://",
             "STORAGE_BACKEND": "local",
             "JWT_EXP_HOURS": 24,
-            "FRONTEND_ORIGIN": "http://localhost:5173",
+            "FRONTEND_URL": "http://localhost:5173",
             "OLLAMA_BASE_URL": "http://localhost:11434",
             "OLLAMA_MODEL": "qwen3:1.7b",
             "OLLAMA_KEEP_ALIVE": "30m",

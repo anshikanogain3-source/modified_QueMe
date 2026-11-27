@@ -1,6 +1,5 @@
 import re
 import smtplib
-from email.message import EmailMessage
 from urllib.parse import quote
 
 from flask import Blueprint, current_app, g, jsonify
@@ -11,6 +10,7 @@ from ..api_errors import api_error, json_object
 from ..authz import check_password, hash_password, login_required, make_token
 from ..extensions import db
 from ..models import Batch, Department, User
+from ..services.email import password_reset_message, send_email
 from ..academics import COURSES, SEMESTERS
 
 bp = Blueprint("auth", __name__)
@@ -19,25 +19,8 @@ RESET_SALT = "password-reset"
 
 
 def _send_reset_email(email, token):
-    host = current_app.config.get("SMTP_HOST")
-    sender = current_app.config.get("SMTP_FROM")
-    if not host or not sender:
-        raise RuntimeError("Password reset email is not configured.")
-    reset_url = f"{current_app.config['FRONTEND_ORIGIN'].rstrip('/')}/reset-password?token={quote(token)}"
-    message = EmailMessage()
-    message["Subject"] = "Reset your QueMe password"
-    message["From"] = sender
-    message["To"] = email
-    message.set_content(f"Use this link within 30 minutes to reset your QueMe password:\n\n{reset_url}\n\nIf you did not request this, you can ignore this email.")
-    port = current_app.config.get("SMTP_PORT", 587)
-    smtp_class = smtplib.SMTP_SSL if current_app.config.get("SMTP_USE_SSL") else smtplib.SMTP
-    with smtp_class(host, port, timeout=10) as smtp:
-        if not current_app.config.get("SMTP_USE_SSL"):
-            smtp.starttls()
-        username = current_app.config.get("SMTP_USERNAME")
-        if username:
-            smtp.login(username, current_app.config.get("SMTP_PASSWORD", ""))
-        smtp.send_message(message)
+    reset_url = f"{current_app.config['FRONTEND_URL'].rstrip('/')}/reset-password?token={quote(token)}"
+    send_email(password_reset_message(email, reset_url))
 
 
 def _optional_id(data, key):

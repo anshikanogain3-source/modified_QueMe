@@ -1,0 +1,63 @@
+\chapter{Software Requirement Specification}
+\section{Introduction to SRS}
+This specification describes observable behavior implemented in the repository. It is not a promise that every future capability is available. Requirements are assigned identifiers for traceability. Functional requirements below are based on frontend flows, API routes and persistence models; non-functional requirements describe current controls and constraints.
+\section{Functional Requirements}
+\subsection{Student Requirements}
+\begin{longtable}{p{1.5cm}p{10.7cm}}\caption{Student functional requirements}\label{tab:fr-student}\\\toprule ID & Requirement\\\midrule\endfirsthead\toprule ID & Requirement\\\midrule\endhead
+FR-01 & The system shall permit student registration with a pending account status.\\
+FR-02 & The system shall permit an active student to authenticate and retrieve their profile using a bearer token.\\
+FR-03 & The system shall list the student's assigned interviews with status and expiry information.\\
+FR-04 & The system shall require explicit recording consent before an interview starts; the current interview room requires a live camera preview as a recording prerequisite.\\
+FR-05 & The system shall capture interview answers in the browser using supported MediaRecorder formats.\\
+FR-06 & The student shall be able to listen back, re-record, submit, skip, or finish early where session state permits.\\
+FR-07 & The system shall reject starting or continuing after the assignment expiry or configured time limit.\\
+FR-08 & The system shall present available transcripts, analysis, feedback and report information for authorized interviews.\\
+FR-09 & The system shall provide supported PDF/XLSX report exports to authorized users.\\
+\end{longtable}
+\subsection{Teacher Requirements}
+\begin{longtable}{p{1.5cm}p{10.7cm}}\caption{Teacher functional requirements}\label{tab:fr-teacher}\\\toprule ID & Requirement\\\midrule\endfirsthead\toprule ID & Requirement\\\midrule\endhead
+FR-10 & The system shall allow a teacher to create and manage reusable questions and topics.\\
+FR-11 & The system shall allow a teacher to create rubrics and ordered interview templates.\\
+FR-12 & The system shall allow assignment to an individual student or active class group.\\
+FR-13 & The system shall retain assignment notification status and permit retry of failed notifications.\\
+FR-14 & The system shall allow an authorized teacher to review assigned interviews and answer evidence.\\
+FR-15 & The system shall allow teacher remarks and score overrides to be stored.\\
+FR-16 & The system shall permit AI-generated question drafts when the configured Ollama service is available, with teacher review before committing drafts.\\
+\end{longtable}
+\subsection{Admin Requirements}
+\begin{longtable}{p{1.5cm}p{10.7cm}}\caption{Administrator functional requirements}\label{tab:fr-admin}\\\toprule ID & Requirement\\\midrule\endfirsthead\toprule ID & Requirement\\\midrule\endhead
+FR-17 & The system shall allow administrators to approve or reject pending accounts.\\
+FR-18 & The system shall allow administrators to manage academic courses and class groups.\\
+FR-19 & The system shall provide administrative analytics, reporting and report export.\\
+FR-20 & The system shall allow administrators to configure supported score-weight settings.\\
+\end{longtable}
+\subsection{AI and Processing Requirements}
+\begin{longtable}{p{1.5cm}p{10.7cm}}\caption{AI and processing functional requirements}\label{tab:fr-ai}\\\toprule ID & Requirement\\\midrule\endfirsthead\toprule ID & Requirement\\\midrule\endhead
+FR-21 & The system shall persist an answer-processing job after accepted audio upload.\\
+FR-22 & The worker shall store transcription and audio-analysis outcomes and continue to rubric evaluation when inputs are usable.\\
+FR-23 & In default mode, the configured local Ollama model shall perform answer evaluation.\\
+FR-24 & In optional sequential Groq mode, Ollama shall evaluate first and Groq using the configured model shall evaluate second.\\
+FR-25 & The comparison policy shall retain validated provider outcomes; disagreement or uncertainty shall route the answer for teacher review. If one provider is unavailable, a valid result from the other may be retained when policy checks allow it; if no usable result remains, the answer shall require teacher review.\\
+FR-26 & The system shall generate a report from persisted outcomes without re-evaluating historical interviews.\\
+\end{longtable}
+\section{Non-Functional Requirements}
+\begin{longtable}{p{1.5cm}p{10.7cm}}\caption{Non-functional requirements and implementation evidence}\label{tab:nfr}\\\toprule ID & Requirement\\\midrule\endfirsthead\toprule ID & Requirement\\\midrule\endhead
+NFR-01 & Authentication and authorization shall be checked by the backend for protected operations; frontend route visibility alone shall not authorize access.\\
+NFR-02 & Sensitive audio access shall be limited to the student, assigned teacher, or authorized administrator.\\
+NFR-03 & The system shall avoid exposing passwords, secrets, or provider keys in application responses.\\
+NFR-04 & Answer processing shall be asynchronous and persist its stage, attempts, and outcome.\\
+NFR-05 & Database schema changes shall be represented by versioned migrations.\\
+NFR-06 & The application shall distinguish unavailable evaluations from a numeric score of zero.\\
+NFR-07 & Browser recording shall communicate consent and camera privacy; the camera preview remains local and is not uploaded.\\
+NFR-08 & The API shall validate configuration and supported database/storage modes at startup.\\
+NFR-09 & The frontend shall provide responsive layouts and accessible control labels where implemented.\\
+\end{longtable}
+\section{Performance Requirements}
+No measured throughput or latency benchmark is stored in the repository, so numerical service-level objectives are not asserted. The design requirement is that upload acceptance and durable job creation complete before expensive transcription/inference; reports may remain in processing while the worker runs. Audio upload size is capped at 25 MB per README. Model response time depends on device and model configuration.
+\section{Hardware and Software Requirements}
+Documented development requirements are a 64-bit Python 3.10--3.12 environment (3.11 recommended), Node.js 22 LTS, npm, and a current browser with microphone/camera permission. CPU transcription is supported; CUDA is not required by the documented setup. Ollama must be installed separately for local generation/evaluation. Database options are SQLite and PostgreSQL. Optional SMTP and S3/R2-compatible storage require external configuration.
+\section{User and External Interface Requirements}
+Users interact through a browser UI; the frontend calls JSON REST endpoints beneath \texttt{/api}, with multipart form data for audio. Protected API calls use \texttt{Authorization: Bearer <token>}. Browser microphone and camera permissions are requested through web platform APIs. Provider interfaces are configured server-side; Groq receives evaluation text in the optional mode, not recordings.
+\section{System Constraints}
+The local queue design runs one worker per installation; an OS lock rejects duplicate workers. Browser media APIs require secure contexts for remote deployment. Reports depend on saved processing outcomes. The deployment operator must protect secrets and define retention, backup, and access policies. Proposed enhancements such as institutional SSO, measured service objectives, and policy-based retention are future work, not current requirements.
+

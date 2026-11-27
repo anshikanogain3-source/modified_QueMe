@@ -3,11 +3,12 @@ import io
 import json
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from queme.blueprints.auth import _send_reset_email
 from queme import create_app
 from queme.authz import make_token
 from queme.extensions import db
@@ -15,12 +16,16 @@ from queme.models import (
     Interview,
     InterviewQuestion,
     InterviewTemplate,
+    TemplateQuestion,
+    AssignmentNotification,
     QuestionBank,
     User,
 )
 from queme.services.reports import build_improvement_plan, evaluate_interview_answer, generate_interview_report, summarize_interview_audio
 from queme.services.reports import build_analysis_coverage
 from queme.models import AudioAnalysis
+from queme.blueprints.teacher import _assignment_expiry
+from queme.services.email import assignment_message, password_reset_message, send_email
 from queme.services.audio_analysis import detect_intent
 from queme.services.llm import evaluate_answer
 from queme.blueprints.teacher import _rubric_criteria
@@ -35,7 +40,7 @@ class InterviewFlowTests(unittest.TestCase):
             "SECRET_KEY": "test-secret-key-that-is-long-enough-for-tests",
             "SQLALCHEMY_DATABASE_URI": "sqlite://",
             "SQLALCHEMY_TRACK_MODIFICATIONS": False,
-            "FRONTEND_ORIGIN": "http://localhost:5173",
+            "FRONTEND_URL": "http://localhost:5173",
             "JWT_EXP_HOURS": 24,
             "STORAGE_BACKEND": "local",
             "STORAGE_LOCAL_DIR": Path(self.storage_dir.name),
@@ -175,6 +180,137 @@ class InterviewFlowTests(unittest.TestCase):
         self.assertEqual(skipped.json["session"]["current_index"], 1)
         self.assertIsNotNone(self.second.asked_at)
 
+    def test_assignment_expiry_is_next_midnight_india_stored_as_utc(self):
+        expiry = _assignment_expiry(datetime(2026, 11, 19, 12, 0))
+        self.assertEqual(expiry, datetime(2026, 11, 19, 18, 30))
+
+    def test_expired_in_progress_interview_rejects_continuation_and_preserves_answer(self):
+        self.interview.expires_at = datetime.utcnow() - timedelta(seconds=1)
+        self.first.answer_audio_path = "interviews/answer.webm"
+        db.session.commit()
+        start_response = self.client.post(
+            f"/api/interviews/{self.interview.interview_id}/start",
+            json={"consent": True}, headers=self.student_headers,
+        )
+        self.assertEqual(start_response.status_code, 409)
+        self.interview.status = "IN_PROGRESS"
+        self.interview.consent_given = True
+        db.session.commit()
+        response = self.client.post(
+            f"/api/interviews/{self.interview.interview_id}/advance",
+            json={"intent": "SKIP"}, headers=self.student_headers,
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json["code"], "interview_expired")
+        self.assertEqual(self.first.answer_audio_path, "interviews/answer.webm")
+
+    def test_assignment_email_failure_is_persisted_and_retry_updates_same_record(self):
+        db.session.add(TemplateQuestion(
+            template_id=self.template.template_id,
+            question_id=self.question_one.question_id,
+            question_order=1,
+        ))
+        db.session.commit()
+        with patch("queme.blueprints.teacher.send_email", side_effect=RuntimeError("SMTP unavailable")):
+            response = self.client.post(
+                "/api/interviews",
+                json={"template_id": self.template.template_id, "student_id": self.student.user_id},
+                headers=self.teacher_headers,
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json["email_delivery"]["failed"], 1)
+        notification = AssignmentNotification.query.one()
+        self.assertEqual(notification.status, "FAILED")
+        self.assertEqual(notification.attempt_count, 1)
+        notification_id = notification.notification_id
+        with patch("queme.blueprints.teacher.send_email"):
+            retry = self.client.post(
+                f"/api/teacher/assignment-notifications/{notification_id}/retry",
+                headers=self.teacher_headers,
+            )
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.json["status"], "SENT")
+        self.assertEqual(retry.json["attempt_count"], 2)
+        self.assertEqual(AssignmentNotification.query.count(), 1)
+        history = self.client.get(
+            "/api/teacher/assignment-notifications?search=student%40example.test&status=SENT&sort=oldest",
+            headers=self.teacher_headers,
+        )
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(len(history.json), 1)
+        self.assertEqual(history.json[0]["status"], "SENT")
+        self.assertEqual(history.json[0]["attempt_count"], 2)
+
+        disabled = self.client.post(
+            "/api/interviews",
+            json={"template_id": self.template.template_id, "student_id": self.student.user_id, "send_email_notification": False},
+            headers=self.teacher_headers,
+        )
+        self.assertEqual(disabled.status_code, 201)
+        self.assertTrue(disabled.json["email_delivery"]["disabled"])
+        self.assertEqual(AssignmentNotification.query.count(), 1)
+
+    def test_assignment_email_has_html_and_text_and_uses_shared_smtp_sender(self):
+        self.student.full_name = "Anshika <Learner>"
+        self.teacher.full_name = "Mr. Ram Sharma"
+        self.template.title = "SQL & Databases"
+        self.template.description = "Review <joins> and query planning."
+        self.interview.expires_at = datetime(2026, 11, 19, 18, 30)
+        self.interview.created_at = datetime(2026, 11, 18, 12, 0)
+        db.session.commit()
+        dashboard_url = f"{self.app.config['FRONTEND_URL']}/dashboard"
+        message = assignment_message(self.student, self.interview, dashboard_url)
+        self.assertEqual(message["Subject"], "New Interview Assignment – QueMe")
+        self.assertEqual(message.get_content_type(), "multipart/alternative")
+        plain = message.get_body(preferencelist=("plain",)).get_content()
+        html = message.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("SQL & Databases", plain)
+        self.assertIn("Mr. Ram Sharma", plain)
+        self.assertIn("November 18, 2026", plain)
+        self.assertIn("November 20, 2026 at 12:00 AM IST", plain)
+        self.assertIn(dashboard_url, plain)
+        self.assertIn("<table role='presentation'", html)
+        self.assertIn("href='http://localhost:5173/dashboard'", html)
+        self.assertIn("Anshika &lt;Learner&gt;", html)
+        self.assertIn("SQL &amp; Databases", html)
+        self.assertIn("Review &lt;joins&gt;", html)
+        self.assertNotIn("<Learner>", html)
+        self.app.config.update(SMTP_HOST="smtp.example.test", SMTP_FROM="queme@example.test", SMTP_PORT=587)
+        with patch("queme.services.email.smtplib.SMTP") as smtp_class:
+            send_email(message)
+            smtp_class.assert_called_once_with("smtp.example.test", 587, timeout=10)
+            smtp_class.return_value.__enter__.return_value.send_message.assert_called_once()
+
+    def test_password_reset_email_uses_configured_frontend_url(self):
+        self.app.config["FRONTEND_URL"] = "https://queme.example.test/"
+        reset_url = "https://queme.example.test/reset-password?token=test-token"
+        with patch("queme.blueprints.auth.send_email") as send_email_mock:
+            _send_reset_email(self.student.email, "test-token")
+
+        message = send_email_mock.call_args.args[0]
+        self.assertEqual(message.get_content_type(), "multipart/alternative")
+        self.assertIn(
+            reset_url,
+            message.get_body(preferencelist=("plain",)).get_content(),
+        )
+        html = message.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("Reset Your Password", html)
+        self.assertIn("Reset Password", html)
+        self.assertIn("within <strong>30 minutes</strong>", html)
+        self.assertIn("token=test-token", html)
+        self.assertIn("ignore this message", html)
+
+    def test_password_reset_message_keeps_plain_text_and_escapes_url_in_html(self):
+        message = password_reset_message(
+            self.student.email,
+            "https://queme.example.test/reset-password?token=a&next=<unsafe>",
+        )
+        self.assertEqual(message.get_content_type(), "multipart/alternative")
+        self.assertIn("within 30 minutes", message.get_body(preferencelist=("plain",)).get_content())
+        html = message.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("token=a&amp;next=&lt;unsafe&gt;", html)
+        self.assertNotIn("href='https://queme.example.test/reset-password?token=a&next=<unsafe>'", html)
+
     def test_report_override_sets_final_score_for_assigned_teacher(self):
         self.interview.status = "COMPLETED"
         report = generate_interview_report(self.interview)
@@ -191,6 +327,54 @@ class InterviewFlowTests(unittest.TestCase):
         self.assertEqual(response.json["score_source"], "TEACHER")
         self.assertEqual(response.json["teacher_score"], 8.25)
         self.assertIsNone(response.json["ai_final_score"])
+
+    def test_report_projects_a_single_saved_provider_score_without_mutating_answer(self):
+        self.interview.status = "COMPLETED"
+        self.first.asked_at = datetime.utcnow()
+        self.first.answer_audio_path = "interviews/saved-answer.webm"
+        self.first.transcript = "Color can distinguish categories in a chart."
+        self.first.needs_review = True  # old outage wrapper; provider's review flag is false
+        self.first.delivery_score = 8
+        self.first.analysis = AudioAnalysis(
+            transcript=self.first.transcript, transcription_status="OK", audio_usable=True,
+            audio_quality_status="OK", delivery_score=8,
+        )
+        provider_score = {
+            "content_score": 5, "criteria_scores": {"Correctness": 5},
+            "criterion_details": {"Correctness": {"applicable": True, "explanation": "Color can distinguish chart categories, but best practices are missing.", "evidence": "Color can distinguish categories in a chart."}},
+            "accuracy_category": "partial", "feedback": "Partially correct. It explains color's role; best practices are missing.",
+            "needs_teacher_review": False, "status": "COMPLETED", "provider": "ollama",
+        }
+        self.first.evaluation_json = {
+            "content_score": None, "feedback": "Provider assessments require teacher review.",
+            "review_reason": "provider_unavailable", "needs_teacher_review": True,
+            "provider_results": {"ollama": provider_score, "groq": {"content_score": None, "error": "groq_access_denied"}},
+        }
+        self.interview.ended_at = datetime.utcnow()
+        db.session.commit()
+
+        student_report = self.client.get(
+            f"/api/interviews/{self.interview.interview_id}/report", headers=self.student_headers
+        )
+        self.assertEqual(student_report.status_code, 200)
+        body = student_report.json
+        self.assertEqual(body["report_status"], "READY")
+        self.assertEqual(body["score_summary"]["answers_scored"], 1)
+        self.assertEqual(body["score_summary"]["answers_total"], 2)
+        self.assertEqual(body["questions"][0]["content_score"], 5)
+        self.assertEqual(body["questions"][0]["evaluation"]["score_provider"], "ollama")
+        self.assertNotIn("provider_results", body["questions"][0]["evaluation"])
+        self.assertNotIn("review_reason", body["questions"][0]["evaluation"])
+        self.assertEqual(body["interview_rubric_summary"]["Correctness"]["answers_contributed"], 1)
+        self.assertEqual(float(body["final_score"]), 5.9)
+        self.assertIn("best practices are missing", body["questions"][0]["evaluation"]["feedback"])
+        self.assertEqual(body["interview_rubric_summary"]["Correctness"]["demonstrated_evidence"][0]["quote"], "Color can distinguish categories in a chart.")
+        self.assertIsNone(self.first.content_score)  # report projection leaves saved answer untouched
+
+        teacher_report = self.client.get(
+            f"/api/interviews/{self.interview.interview_id}/report", headers=self.teacher_headers
+        )
+        self.assertEqual(teacher_report.json["questions"][0]["evaluation"]["provider_results"]["groq"]["error"], "groq_access_denied")
 
     def test_incomplete_content_evaluation_report_keeps_scores_unavailable(self):
         self.interview.status = "COMPLETED"

@@ -5,6 +5,7 @@ import json
 import math
 import re
 from urllib.error import HTTPError, URLError
+import socket
 from urllib.request import Request, urlopen
 from flask import current_app
 
@@ -123,8 +124,8 @@ def normalize_assessment(result):
 
 
 class ProviderError(Exception):
-    def __init__(self, code, retryable=False):
-        self.code, self.retryable = code, retryable
+    def __init__(self, code, retryable=False, status_code=None):
+        self.code, self.retryable, self.status_code = code, retryable, status_code
         super().__init__(code)
 
 
@@ -192,16 +193,23 @@ def groq_generate(prompt, *, format_schema, num_predict, **kwargs):
         if code in {"insufficient_quota", "quota_exceeded", "billing_hard_limit_reached"} or (
             exc.code == 429 and re.search(r"\b(tpd|rpd)\b|(?:tokens|requests) per day|daily (?:limit|quota)|quota exhausted", message)
         ):
-            raise ProviderError("groq_quota_exhausted") from None
-        if exc.code in (401, 403):
-            raise ProviderError("groq_credentials_invalid") from None
+            raise ProviderError("groq_quota_exhausted", status_code=exc.code) from None
+        if exc.code == 401:
+            raise ProviderError("groq_authentication_failed", status_code=exc.code) from None
+        if exc.code == 403:
+            raise ProviderError("groq_access_denied", status_code=exc.code) from None
         if code == "json_validate_failed":
             # Feed a failed structured attempt into the same bounded repair loop.
             return ""
         raise ProviderError("groq_rate_limit" if exc.code == 429 else "groq_request_failed",
-                            exc.code in (408, 409, 429) or exc.code >= 500) from None
-    except (URLError, TimeoutError, OSError):
-        raise ProviderError("groq_connection_or_timeout", True) from None
+                            exc.code in (408, 409, 429) or exc.code >= 500,
+                            status_code=exc.code) from None
+    except (URLError, TimeoutError, socket.timeout, OSError) as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        raise ProviderError(
+            "groq_timeout" if isinstance(reason, (TimeoutError, socket.timeout)) else "groq_connection_error",
+            True,
+        ) from None
     except (ValueError, UnicodeError):
         return ""  # Malformed response: one existing structured repair attempt.
     try:
@@ -244,14 +252,39 @@ def sequential_evaluation(payload, evaluate, correlation_id, previous, checkpoin
                             "evaluation_in_progress": True})
     local, remote = outcomes["ollama"], outcomes[second_provider]
     available = all(x.get("content_score") is not None for x in (local, remote))
+    publishable = {
+        name: result for name, result in (("ollama", local), (second_provider, remote))
+        if result.get("content_score") is not None
+        and result.get("review_reason") not in {"transcript_uncertain", "evidence_unavailable", "invalid_assessment"}
+    }
     agreement = available and abs(local["content_score"] - remote["content_score"]) < 2 and local.get("accuracy_category") == remote.get("accuracy_category")
     reviewed = any(x.get("needs_teacher_review") for x in (local, remote))
-    result = copy.deepcopy(local) if agreement and not reviewed else {
-        "content_score": None, "criteria_scores": {}, "strengths": [],
-        "feedback": "Provider assessments require teacher review. See the individual results below.",
-        "needs_teacher_review": True,
-        "review_reason": "provider_unavailable" if not available else "provider_review_required" if reviewed else "provider_disagreement",
-    }
+    independently_unreliable = any(
+        x.get("review_reason") in {"transcript_uncertain", "evidence_unavailable"}
+        for x in (local, remote)
+    )
+    if agreement and not reviewed:
+        result = copy.deepcopy(local)
+        score_provider = "ollama"
+    elif not available and len(publishable) == 1 and not independently_unreliable:
+        score_provider, selected = next(iter(publishable.items()))
+        result = copy.deepcopy(selected)
+    else:
+        score_provider = None
+        result = {
+            "content_score": None, "criteria_scores": {}, "strengths": [],
+            "feedback": "Provider assessments require teacher review. See the individual results below.",
+            "needs_teacher_review": True,
+            "review_reason": "provider_unavailable" if not available else "provider_review_required" if reviewed else "provider_disagreement",
+        }
+        qualitative = next((x.get("feedback") for x in (local, remote)
+                            if x.get("feedback") and x.get("content_score") is None
+                            and not str(x.get("feedback")).startswith("Teacher review is recommended because automated evaluation is unavailable.")), None)
+        if qualitative:
+            result["feedback"] = qualitative
+    if score_provider:
+        result["score_provider"] = score_provider
+        result["needs_teacher_review"] = bool(result.get("needs_teacher_review"))
     result.update(provider_results=outcomes, evaluation_input_hash=fingerprint,
                   evaluation_in_progress=False, evaluation_policy_version=2,
                   retryable=any(x.get("retryable", False) for x in outcomes.values()))

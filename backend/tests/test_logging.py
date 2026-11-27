@@ -23,7 +23,7 @@ class ApplicationLoggingTests(unittest.TestCase):
             "STORAGE_BACKEND": "local",
             "STORAGE_LOCAL_DIR": Path(self.log_dir.name) / "uploads",
             "JWT_EXP_HOURS": 24,
-            "FRONTEND_ORIGIN": "http://localhost:5173",
+            "FRONTEND_URL": "http://localhost:5173",
             "LOG_LEVEL": "DEBUG",
             "LOG_DIR": self.log_dir.name,
             "LOG_MAX_BYTES": 1024,

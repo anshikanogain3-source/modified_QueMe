@@ -112,14 +112,99 @@ def evaluate_interview_answer(question, *, correlation_id=None):
     return evaluation
 
 
+def effective_saved_evaluation(question):
+    """Use a sole validated provider score for display without rewriting history."""
+    evaluation = question.evaluation_json if isinstance(question.evaluation_json, dict) else {}
+    if _valid_score(evaluation.get("content_score")) is not None:
+        return evaluation
+    if _valid_score(question.content_score) is not None:
+        projected = dict(evaluation)
+        projected["content_score"] = _valid_score(question.content_score)
+        return projected
+    providers = evaluation.get("provider_results")
+    if not isinstance(providers, dict):
+        return evaluation
+    scored = [
+        (name, result) for name, result in providers.items()
+        if isinstance(result, dict)
+        and _valid_score(result.get("content_score")) is not None
+        and result.get("review_reason") not in {"transcript_uncertain", "evidence_unavailable", "invalid_assessment"}
+    ]
+    if len(scored) == 1:
+        provider, result = scored[0]
+        projected = dict(evaluation)
+        projected.update(result)
+        projected.update(
+            provider_results=providers,
+            score_provider=provider,
+            evaluation_status="COMPLETED",
+            needs_teacher_review=bool(result.get("needs_teacher_review")),
+        )
+        if evaluation.get("review_reason") == "provider_unavailable":
+            projected.pop("review_reason", None)
+            projected.pop("error", None)
+        return projected
+    return evaluation
+
+
+def interview_rubric_summary(questions):
+    """Aggregate already-saved criterion evidence across answers; never calls a model."""
+    rows = {}
+    for question in questions:
+        rubric_data = question.rubric.criteria_json if question.rubric and isinstance(question.rubric.criteria_json, dict) else {}
+        criteria = rubric_data.get("criteria", []) if isinstance(rubric_data, dict) else []
+        for criterion in criteria:
+            name = criterion if isinstance(criterion, str) else criterion.get("name") if isinstance(criterion, dict) else None
+            if isinstance(name, str) and name.strip():
+                rows.setdefault(name, {"scores": [], "answers": [], "evidence": [], "gaps": []})
+        evaluation = effective_saved_evaluation(question)
+        scores = evaluation.get("criteria_scores", {})
+        details = evaluation.get("criterion_details", {})
+        if not isinstance(scores, dict) or not isinstance(details, dict):
+            continue
+        transcript = (question.transcript or (question.analysis.transcript if question.analysis else "") or "")
+        for criterion, raw_score in scores.items():
+            score = _valid_score(raw_score)
+            if score is None:
+                continue
+            detail = details.get(criterion, {})
+            if not isinstance(detail, dict) or detail.get("applicable") is False:
+                continue
+            evidence = _validated_evidence(detail, transcript)
+            item = rows.setdefault(criterion, {"scores": [], "answers": [], "evidence": [], "gaps": []})
+            item["scores"].append(score)
+            item["answers"].append(question.question_order)
+            if evidence:
+                item["evidence"].append({"question_order": question.question_order, "quote": evidence})
+            if score < 7:
+                item["gaps"].append({
+                    "question_order": question.question_order,
+                    "detail": detail.get("explanation") or "Criterion needs further demonstration.",
+                })
+    return {
+        name: {
+            "average_score": round(mean(value["scores"]), 2) if value["scores"] else None,
+            "answers_contributed": len(value["scores"]),
+            "question_orders": value["answers"],
+            "demonstrated_evidence": value["evidence"],
+            "gaps": value["gaps"] or ([{"question_order": None, "detail": "No saved evidence is available for this criterion."}] if not value["scores"] else []),
+        }
+        for name, value in rows.items()
+    }
+
+
 def generate_interview_report(interview):
     """Create or refresh the report after completion; safe to call more than once."""
     questions = InterviewQuestion.query.filter_by(interview_id=interview.interview_id).all()
-    ai_scores = [score for q in questions if (score := _valid_score(q.final_ai_score)) is not None]
+    ai_scores = [score for q in questions if (score := _valid_score(
+        q.final_ai_score if q.final_ai_score is not None else _combined_saved_score(q)
+    )) is not None]
     reviewed_scores = [
         score
         for q in questions
-        if (score := _valid_score(q.teacher_score if q.teacher_score is not None else q.final_ai_score)) is not None
+        if (score := _valid_score(q.teacher_score if q.teacher_score is not None else (
+            q.final_ai_score if q.final_ai_score is not None else _combined_saved_score(q)
+        ))) is not None
     ]
     report = Report.query.filter_by(interview_id=interview.interview_id).first()
     if report is None:
@@ -147,6 +232,15 @@ def generate_interview_report(interview):
         report.generated_at = datetime.utcnow()
     interview.final_score = report.final_score
     return report
+
+
+def _combined_saved_score(question):
+    content = _valid_score(effective_saved_evaluation(question).get("content_score"))
+    delivery = _valid_score(question.delivery_score)
+    if content is None or delivery is None:
+        return None
+    content_weight, delivery_weight = score_weights()
+    return combine_scores(content, delivery, content_weight, delivery_weight)
 
 
 def summarize_interview_audio(questions):
@@ -216,7 +310,7 @@ def build_analysis_coverage(questions):
         and question.analysis.transcription_status == "OK"
         and bool((question.analysis.transcript or "").strip())
     ]
-    content_evaluated = [question for question in attempted if _valid_score(question.content_score) is not None]
+    content_evaluated = [question for question in attempted if _valid_score(effective_saved_evaluation(question).get("content_score")) is not None]
     communication_analyzed = [
         question for question in usable
         if _valid_score(question.analysis.delivery_score) is not None
@@ -270,21 +364,27 @@ def question_analysis_status(question):
         return {"status": "TRANSCRIPT_UNAVAILABLE", "reason": "The answer could not be transcribed."}
     if analysis.audio_usable is not True or analysis.audio_quality_status != "OK":
         return {"status": "INSUFFICIENT_AUDIO", "reason": "The recording did not meet audio quality checks."}
-    evaluation = question.evaluation_json if isinstance(question.evaluation_json, dict) else {}
+    evaluation = effective_saved_evaluation(question)
+    if evaluation.get("needs_teacher_review") and _valid_score(evaluation.get("content_score")) is not None:
+        return {"status": "NEEDS_REVIEW", "reason": "Teacher review requested for this answer."}
+    if evaluation.get("needs_teacher_review"):
+        return {"status": "NEEDS_REVIEW", "reason": "Teacher review requested for this answer."}
     if question.needs_review and evaluation.get("review_reason"):
         return {"status": "NEEDS_REVIEW", "reason": evaluation["review_reason"]}
-    if _valid_score(question.content_score) is None:
-        reason = evaluation.get("error") or "Content evaluation did not produce a valid score."
-        return {"status": "EVALUATION_FAILED", "reason": str(reason)[:300]}
+    if _valid_score(evaluation.get("content_score")) is None:
+        return {"status": "EVALUATION_FAILED", "reason": "Automatic evaluation did not produce a score; teacher review is recommended."}
     if _valid_score(analysis.delivery_score) is None:
         return {"status": "COMMUNICATION_ANALYSIS_UNAVAILABLE", "reason": "Communication metrics are incomplete."}
     return {"status": "COMPLETE", "reason": None}
 
 
 def answer_processing_status(question):
+    saved_evaluation = effective_saved_evaluation(question)
     job = question.processing_job
     if job is None:
         if question.answer_audio_path:
+            if saved_evaluation.get("content_score") is not None and not saved_evaluation.get("needs_teacher_review"):
+                return "SUCCESSFULLY_EVALUATED"
             return "PENDING"
         return "TEACHER_REVIEW" if question.needs_review else "NOT_APPLICABLE"
     if job.status in ("QUEUED", "PROCESSING"):
@@ -292,6 +392,8 @@ def answer_processing_status(question):
     if job.status == "RETRY_WAIT":
         return "RETRYABLE_FAILURE"
     if job.status == "NEEDS_REVIEW" or job.outcome == "TEACHER_REVIEW":
+        if saved_evaluation.get("content_score") is not None and not saved_evaluation.get("needs_teacher_review"):
+            return "SUCCESSFULLY_EVALUATED"
         return "TEACHER_REVIEW"
     if job.status == "COMPLETED" and job.outcome == "EVALUATED":
         return "SUCCESSFULLY_EVALUATED"
@@ -338,7 +440,7 @@ def build_topic_analysis(questions):
                 groups.setdefault(topic.strip(), []).append(question)
     output = []
     for topic, rows in sorted(groups.items(), key=lambda item: item[0].casefold()):
-        scored = [(row, _valid_score(row.content_score)) for row in rows]
+        scored = [(row, _valid_score(effective_saved_evaluation(row).get("content_score"))) for row in rows]
         scored = [(row, score) for row, score in scored if score is not None]
         average = round(mean(score for _, score in scored), 2) if scored else None
         output.append({
@@ -359,7 +461,7 @@ def build_topic_analysis(questions):
 def build_improvement_plan(questions, topic_analysis, audio_summary):
     candidates = []
     for question in questions:
-        evaluation = question.evaluation_json if isinstance(question.evaluation_json, dict) else {}
+        evaluation = effective_saved_evaluation(question)
         details = evaluation.get("criterion_details", {})
         scores = evaluation.get("criteria_scores", {})
         if not isinstance(details, dict) or not isinstance(scores, dict):
@@ -434,7 +536,7 @@ def build_report_analytics(questions):
     audio_summary = summarize_interview_audio(questions)
     coverage = build_analysis_coverage(questions)
     topics = build_topic_analysis(questions)
-    content = [_valid_score(question.content_score) for question in questions]
+    content = [_valid_score(effective_saved_evaluation(question).get("content_score")) for question in questions]
     content = [score for score in content if score is not None]
     delivery = [_valid_score(question.delivery_score) for question in questions]
     delivery = [score for score in delivery if score is not None]
@@ -442,6 +544,8 @@ def build_report_analytics(questions):
         "score_summary": {
             "content_score": round(mean(content), 2) if content else None,
             "content_score_count": len(content),
+            "answers_scored": len(content),
+            "answers_total": len(questions),
             "delivery_score": round(mean(delivery), 2) if delivery else None,
             "delivery_score_count": len(delivery),
         },
@@ -471,7 +575,7 @@ def get_interview_score_weights(questions):
     return content_weight, delivery_weight
 
 
-def build_pdf(interview, questions, report):
+def build_pdf(interview, questions, report, *, include_provider_diagnostics=True):
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=2 * cm, rightMargin=2 * cm)
     styles = getSampleStyleSheet()
@@ -480,6 +584,34 @@ def build_pdf(interview, questions, report):
     coverage = analytics["analysis_coverage"]
     content_weight, delivery_weight = get_interview_score_weights(questions)
     score_summary = analytics["score_summary"]
+    projected_ai_scores = []
+    projected_final_scores = []
+    has_review = False
+    for question in questions:
+        evaluation = effective_saved_evaluation(question)
+        content_score = _valid_score(evaluation.get("content_score"))
+        has_review = has_review or bool(evaluation.get("needs_teacher_review")) or (
+            bool(question.answer_audio_path) and content_score is None
+        )
+        delivery_score = _valid_score(question.delivery_score)
+        ai_score = _valid_score(question.final_ai_score)
+        if ai_score is None and content_score is not None and delivery_score is not None:
+            ai_score = combine_scores(content_score, delivery_score, content_weight, delivery_weight)
+        if ai_score is not None:
+            projected_ai_scores.append(ai_score)
+        final_score = _valid_score(question.teacher_score) if question.teacher_score is not None else ai_score
+        if final_score is not None:
+            projected_final_scores.append(final_score)
+    projected_overall = (
+        _valid_score(report.teacher_score) if report and report.teacher_score is not None
+        else round(sum(projected_final_scores) / len(projected_final_scores), 2) if projected_final_scores else None
+    )
+    projected_status = (
+        "REVIEWED" if report and report.reviewed_at
+        else "NEEDS_REVIEW" if has_review or projected_overall is None
+        else "PROCESSING" if any(answer_processing_status(q) in {"PENDING", "RETRYABLE_FAILURE"} for q in questions)
+        else "READY"
+    )
 
     def audio_value(key, unit=""):
         value = audio.get(key)
@@ -495,9 +627,9 @@ def build_pdf(interview, questions, report):
         Paragraph(f"Student: {escape(interview.student.full_name if interview.student else '-')}", styles["Normal"]),
         Paragraph(f"Interview: {escape(interview.template.title if interview.template else '-')}", styles["Normal"]),
         Paragraph(f"Status: {interview.status}", styles["Normal"]),
-        Paragraph(f"Overall score: {report.final_score if report else interview.final_score}", styles["Normal"]),
-        Paragraph(f"Score source: {escape(report.score_source if report and report.score_source else 'AI + Audio Analysis')}", styles["Normal"]),
-        Paragraph(f"Report status: {escape(report.report_status if report and report.report_status else 'NEEDS_REVIEW')}", styles["Normal"]),
+        Paragraph(f"Overall score: {projected_overall if projected_overall is not None else 'AI score unavailable'}", styles["Normal"]),
+        Paragraph(f"Score source: {escape('Teacher' if report and report.teacher_score is not None else 'AI evaluated' if projected_ai_scores else 'AI score unavailable')}", styles["Normal"]),
+        Paragraph(f"Report status: {escape(projected_status)}", styles["Normal"]),
         Paragraph(
             "Answer processing: "
             f"{sum(answer_processing_status(q) == 'SUCCESSFULLY_EVALUATED' for q in questions)} successfully evaluated · "
@@ -585,14 +717,19 @@ def build_pdf(interview, questions, report):
         question_text = q.question.question_text if q.question else (q.followup_text or "")
         story.append(Paragraph(f"{label}: {escape(question_text)}", styles["Heading3"]))
         story.append(Paragraph(f"Transcript: {escape(q.transcript or '—')}", styles["Normal"]))
+        evaluation = effective_saved_evaluation(q)
+        content_score = _valid_score(evaluation.get("content_score"))
+        final_ai_score = combine_scores(content_score, _valid_score(q.delivery_score), content_weight, delivery_weight) if content_score is not None and _valid_score(q.delivery_score) is not None else _valid_score(q.final_ai_score)
         story.append(Paragraph(f"Processing status: {answer_processing_status(q).replace('_', ' ').lower()}", styles["Normal"]))
         story.append(
             Paragraph(
-                f"Content {q.content_score}/10 · Delivery {q.delivery_score}/10 · Final AI {q.final_ai_score}/10 · "
+                f"Content {content_score if content_score is not None else 'AI score unavailable'}/10 · Delivery {q.delivery_score if q.delivery_score is not None else '—'}/10 · Final AI {final_ai_score if final_ai_score is not None else '—'}/10 · "
                 f"Teacher score {q.teacher_score if q.teacher_score is not None else '—'}/10",
                 styles["Normal"],
             )
         )
+        if content_score is not None:
+            story.append(Paragraph(f"AI evaluated by {escape(str(evaluation.get('score_provider') or 'saved evaluator'))}.", styles["Normal"]))
         if q.analysis:
             def question_metric(field):
                 value = getattr(q.analysis, field)
@@ -604,13 +741,14 @@ def build_pdf(interview, questions, report):
                 f"Fillers: {question_metric('filler_word_count')}",
                 styles["Normal"],
             ))
-        ev = q.evaluation_json or {}
+        ev = evaluation
         if ev.get("feedback"):
             story.append(Paragraph(f"AI summary: {escape(str(ev.get('feedback')))}", styles["Normal"]))
-        if ev.get("review_reason"):
+        if include_provider_diagnostics and ev.get("review_reason"):
             story.append(Paragraph("Review reason: " + escape(ev["review_reason"]), styles["Normal"]))
-        for provider, assessment in ev.get("provider_results", {}).items():
-            story.append(Paragraph(escape(f"{provider} ({assessment.get('model', provider)}, {assessment.get('status', 'saved assessment')}): {assessment.get('content_score')} /10. {assessment.get('feedback', '')} {assessment.get('review_reason', '')}"), styles["Normal"]))
+        if include_provider_diagnostics:
+            for provider, assessment in ev.get("provider_results", {}).items():
+                story.append(Paragraph(escape(f"{provider} ({assessment.get('model', provider)}, {assessment.get('status', 'saved assessment')}): {assessment.get('content_score')} /10. {assessment.get('feedback', '')} {assessment.get('review_reason', '')}"), styles["Normal"]))
         criterion_scores = ev.get("criteria_scores", {}) if isinstance(ev, dict) else {}
         criterion_details = ev.get("criterion_details", {}) if isinstance(ev, dict) else {}
         if isinstance(criterion_scores, dict):

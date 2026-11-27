@@ -62,6 +62,7 @@ export function TeacherInterviews({ user }) {
     batch_id: "",
     student_id: searchParams.get("student_id") || "",
     scheduled_at: "",
+    send_email_notification: true,
     target: searchParams.get("student_id") ? "student" : "group",
   });
 
@@ -73,6 +74,11 @@ export function TeacherInterviews({ user }) {
   const [error, setError] = useState("");
   const { confirm, notify } = useFeedback();
   const [removingId, setRemovingId] = useState(null);
+  const [notifications, setNotifications] = useState([]);
+  const [notificationSearch, setNotificationSearch] = useState("");
+  const [notificationStatus, setNotificationStatus] = useState("");
+  const [notificationInterview, setNotificationInterview] = useState("");
+  const [notificationSort, setNotificationSort] = useState("latest");
   const navigate = useNavigate();
 
   async function refresh() {
@@ -110,6 +116,14 @@ export function TeacherInterviews({ user }) {
       active = false;
     };
   }, []);
+
+  async function refreshNotifications() {
+    const params = new URLSearchParams({ search: notificationSearch, sort: notificationSort });
+    if (notificationStatus) params.set("status", notificationStatus);
+    if (notificationInterview) params.set("interview_id", notificationInterview);
+    setNotifications(await api(`/teacher/assignment-notifications?${params}`));
+  }
+  useEffect(() => { refreshNotifications().catch(() => {}); }, [notificationSearch, notificationStatus, notificationSort, notificationInterview]);
 
   // Fetch students when assignment.batch_id changes
   useEffect(() => {
@@ -324,6 +338,7 @@ export function TeacherInterviews({ user }) {
     const payload = {
       template_id: Number(assignment.template_id),
       scheduled_at: assignment.scheduled_at || null,
+      send_email_notification: assignment.send_email_notification,
     };
     if (assignment.target === "group") payload.batch_id = Number(assignment.batch_id);
     else payload.student_id = Number(assignment.student_id);
@@ -333,7 +348,8 @@ export function TeacherInterviews({ user }) {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      notify("success", `Interview assigned to ${result.assigned_count} student(s).`);
+      notify("success", `Interview assigned to ${result.assigned_count} student(s). Email: ${result.email_delivery?.sent || 0} sent, ${result.email_delivery?.failed || 0} failed${result.email_delivery?.disabled ? "; notifications disabled" : ""}.`);
+      await refreshNotifications();
       await refresh();
       switchTab("sessions");
     } catch (err) {
@@ -451,6 +467,9 @@ export function TeacherInterviews({ user }) {
               onClick={() => switchTab("assign")}
             >
               Assign Interview
+            </button>
+            <button type="button" role="tab" aria-selected={activeTab === "notifications"} className={`filter-tab${activeTab === "notifications" ? " active" : ""}`} onClick={() => switchTab("notifications")}>
+              Email History
             </button>
           </div>
         </div>
@@ -581,6 +600,19 @@ export function TeacherInterviews({ user }) {
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === "notifications" && (
+          <section className="tab-content-stack">
+            <div className="section-heading"><div><div className="eyebrow">ASSIGNMENT EMAILS</div><h2>Notification history</h2></div></div>
+            <div className="sessions-filter-row">
+              <input aria-label="Search student name or email" placeholder="Search student name or email" value={notificationSearch} onChange={(e) => setNotificationSearch(e.target.value)} />
+              <select aria-label="Filter notification status" value={notificationStatus} onChange={(e) => setNotificationStatus(e.target.value)}><option value="">All statuses</option><option value="SENT">Sent</option><option value="PENDING">Pending</option><option value="FAILED">Failed</option></select>
+              <select aria-label="Filter notification interview" value={notificationInterview} onChange={(e) => setNotificationInterview(e.target.value)}><option value="">All interviews</option>{interviews.map((row) => <option key={row.interview_id} value={row.interview_id}>{row.template_title} · {row.student_name}</option>)}</select>
+              <select aria-label="Sort notification history" value={notificationSort} onChange={(e) => setNotificationSort(e.target.value)}><option value="latest">Latest</option><option value="oldest">Oldest</option></select>
+            </div>
+            {notifications.length ? <div className="interviews-grid">{notifications.map((row) => <article className="interview-saas-card" key={row.notification_id}><div className="card-body"><h3>{row.student_name} · {row.interview_title}</h3><p>{row.student_email}</p><p>Assigned {row.assigned_at ? new Date(row.assigned_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"} · Expires {row.expires_at ? new Date(row.expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"}</p><p><strong>{row.status}</strong> · Attempts {row.attempt_count} · Last attempt {row.last_attempt_at ? new Date(row.last_attempt_at + "Z").toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"}</p>{row.failure_reason && <p role="alert">{row.failure_reason}</p>}</div>{row.status === "FAILED" && <button className="button button-outline button-small" onClick={async () => { await api(`/teacher/assignment-notifications/${row.notification_id}/retry`, { method: "POST" }); await refreshNotifications(); }}>Retry</button>}</article>)}</div> : <div className="empty-state"><h3>No notification records</h3><p>Assignment email delivery history will appear here.</p></div>}
+          </section>
         )}
 
         {/* TAB 2: Saved Templates */}
@@ -1077,6 +1109,11 @@ export function TeacherInterviews({ user }) {
                     setAssignment((prev) => ({ ...prev, scheduled_at: e.target.value }))
                   }
                 />
+              </label>
+
+              <label className="field" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <input type="checkbox" checked={assignment.send_email_notification} onChange={(e) => setAssignment((prev) => ({ ...prev, send_email_notification: e.target.checked }))} />
+                <span>Send email notification to assigned students</span>
               </label>
 
               <button

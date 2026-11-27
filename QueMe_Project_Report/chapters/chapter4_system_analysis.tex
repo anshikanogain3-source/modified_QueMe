@@ -1,0 +1,32 @@
+\chapter{System Analysis}
+\section{Purpose}
+The analysis identifies stakeholders, boundaries, feasibility, and risks for an institutionally managed interview practice system. It uses the current implementation as evidence and distinguishes operating configuration from optional capabilities.
+\subsection{Main Objectives}
+The core objective is to connect authoring, scheduling, recording, processing, reporting, and review without treating asynchronous processing as instantaneous. The system must maintain ownership boundaries, keep assignments usable when email delivery fails, resume jobs safely, and expose missing evaluations as review needs.
+\section{Scope}
+The application covers account lifecycle, academic group association, interview content and assignment, browser audio sessions, background analysis, reports, and administration. It is a web application requiring browser access and a configured backend. Mail, remote storage, PostgreSQL, and the Groq evaluation mode are optional deployment integrations.
+\section{Need for the Proposed System}
+Without a shared record linking each answer to its question, rubric, assignment, processing state and reviewer feedback, the assessment workflow becomes difficult to audit. The data model and session API provide this linkage. A persistent job table separates the fast upload path from longer inference and transcription stages.
+\section{Stakeholder Analysis}
+Students need clear assignment status, expiry, consent, recording controls, feedback and privacy information. Teachers need authoring, assignment, review queues and score control. Administrators need safe account approval, academic organization and institutional summaries. Operators need explicit configuration and health signals for the API, database, worker, storage, mail and model services. External providers receive text inputs only according to the configured evaluation mode; audio is processed by the application pipeline and not passed to Groq.
+\section{Feasibility Study}
+\subsection{Technical Feasibility}
+The code uses established web and persistence components: React/Vite, Flask, SQLAlchemy, SQLite/PostgreSQL, and Alembic migrations. Audio capture relies on browser MediaRecorder; transcription uses faster-whisper; local inference uses Ollama. An optional Groq adapter uses Python's standard HTTP library. Feasibility depends on compatible runtime versions and model availability, but the repository contains tests for the interview flow, queue, provider behavior, migrations, logging, audio runtime, and file locking.
+\subsection{Economic Feasibility}
+The application can run locally with open-source framework components and SQLite. Compute, storage, email delivery, and optional hosted inference may incur operating costs depending on selected infrastructure and usage. The project does not provide a measured cost-benefit study; no monetary savings claim is made.
+\subsection{Operational Feasibility}
+Role-based workspaces align with established institutional roles. Users operate through a browser, while a separate worker processes answers. The worker health endpoint, logs, notification status and review flags help identify operational issues. Administrators or operators must configure credentials and maintain storage and backups.
+\subsection{Schedule Feasibility}
+The repository includes staged database migrations and a set of backend tests, indicating iterative development. No project schedule, effort log, or original milestone evidence was present in the inspected repository; schedule feasibility is therefore assessed qualitatively from the completed feature integration, not as a claim about elapsed time.
+\subsection{Risk Assessment}
+\begin{longtable}{p{2.7cm}p{4.1cm}p{4.3cm}p{2cm}}\caption{Principal project risks and controls}\label{tab:risks}\\\toprule Risk & Effect & Existing mitigation/evidence & Residual concern\\\midrule\endfirsthead\toprule Risk & Effect & Existing mitigation/evidence & Residual concern\\\midrule\endhead
+Provider outage & Evaluation cannot complete automatically. & Persistent job retries, saved provider checkpoints, review flags. & Human review workload.\\
+Transcription error & Incorrect transcript may affect evaluation. & Transcription status and audio review evidence are retained. & Accent/noise effects remain.\\
+Assessment disagreement & A single automated result may mislead. & Sequential mode requires agreement under defined policy; otherwise review. & Rubric/model bias.\\
+Sensitive recordings & Unauthorized disclosure. & Authenticated, role-scoped audio routes and configurable storage. & Deployment access, retention and backup policy.\\
+Worker failure & Queue backlog or delayed reports. & Durable job rows, retries, lock and health reporting. & Single worker limits throughput.\\
+Email failure & Student may miss assignment message. & Assignment remains; status and retry history are stored. & SMTP configuration and delivery are external.\\
+\bottomrule\end{longtable}
+\section{Feasibility Summary}
+\begin{table}[htbp]\centering\small\caption{Feasibility summary}\label{tab:feasibility}\begin{tabularx}{\textwidth}{p{3cm}X p{2.4cm}}\toprule Dimension & Assessment & Evidence status\\\midrule Technical & Feasible with documented runtime and model services. & Implemented stack\\Economic & Feasible for local prototype; operational cost depends on deployment choices. & No cost study\\Operational & Role-based user flows and support mechanisms exist. & Implemented workflows\\Schedule & Feature set and migrations are integrated; historical schedule data unavailable. & Qualitative\\\bottomrule\end{tabularx}\end{table}
+

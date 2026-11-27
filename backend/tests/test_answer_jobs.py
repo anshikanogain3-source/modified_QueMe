@@ -39,7 +39,7 @@ class AnswerJobTests(unittest.TestCase):
             "SQLALCHEMY_DATABASE_URI": "sqlite://",
             "STORAGE_BACKEND": "local",
             "STORAGE_LOCAL_DIR": Path(self.temp_dir.name),
-            "FRONTEND_ORIGIN": "http://localhost:5173",
+            "FRONTEND_URL": "http://localhost:5173",
             "OLLAMA_BASE_URL": "http://localhost:11434",
         })
         self.app.instance_path = self.temp_dir.name

@@ -13,7 +13,7 @@ from sqlalchemy import or_
 from ..extensions import db
 from ..models import AnswerProcessingJob, Interview, InterviewQuestion
 from .audio_analysis import analyze_audio
-from .reports import evaluate_interview_answer, generate_interview_report
+from .reports import evaluate_interview_answer, effective_saved_evaluation, generate_interview_report
 from .storage import get_storage
 from .transcription import transcribe
 from .file_lock import try_lock, unlock
@@ -161,20 +161,29 @@ def processing_summary(interview):
     summary = {
         "total": 0,
         "successfully_evaluated": 0,
+        "scored": 0,
         "pending": 0,
         "retryable_failures": 0,
         "teacher_review": 0,
     }
     for question in interview.questions:
         job = question.processing_job
+        saved_evaluation = effective_saved_evaluation(question)
+        if saved_evaluation.get("content_score") is not None:
+            summary["scored"] += 1
         if question.answer_audio_path:
             summary["total"] += 1
-            if job is None or job.status in ("QUEUED", "PROCESSING"):
+            if job is None and saved_evaluation.get("content_score") is not None and not saved_evaluation.get("needs_teacher_review"):
+                summary["successfully_evaluated"] += 1
+            elif job is None or job.status in ("QUEUED", "PROCESSING"):
                 summary["pending"] += 1
             elif job.status == "RETRY_WAIT":
                 summary["retryable_failures"] += 1
             elif job.status == "NEEDS_REVIEW" or job.outcome == "TEACHER_REVIEW":
-                summary["teacher_review"] += 1
+                if saved_evaluation.get("content_score") is not None and not saved_evaluation.get("needs_teacher_review"):
+                    summary["successfully_evaluated"] += 1
+                else:
+                    summary["teacher_review"] += 1
             elif job.status == "COMPLETED" and job.outcome == "EVALUATED":
                 summary["successfully_evaluated"] += 1
             else:

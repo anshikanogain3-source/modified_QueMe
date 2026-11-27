@@ -30,7 +30,7 @@ def create_app(config_object=None):
     db.init_app(app)
     migration_dir = Path(__file__).resolve().parent.parent / "migrations"
     migrate.init_app(app, db, directory=str(migration_dir))
-    CORS(app, resources={r"/api/*": {"origins": app.config["FRONTEND_ORIGIN"]}})
+    CORS(app, resources={r"/api/*": {"origins": app.config["FRONTEND_URL"]}})
 
     # Import models before migration commands inspect SQLAlchemy metadata.
     from . import models  # noqa: F401

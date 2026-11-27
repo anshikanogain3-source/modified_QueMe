@@ -170,6 +170,7 @@ export function PracticeInterviews({ user }) {
             {filteredInterviews.map((item) => {
               const isDone = item.status === "COMPLETED";
               const isRunning = item.status === "IN_PROGRESS";
+              const isExpired = Boolean(item.expired);
               const dateLabel = item.scheduled_at
                 ? new Date(item.scheduled_at).toLocaleDateString([], {
                     dateStyle: "medium",
@@ -185,9 +186,9 @@ export function PracticeInterviews({ user }) {
                 <article key={item.interview_id} className="interview-saas-card">
                   <div className="card-topline">
                     <span
-                      className={`status-pill status-${item.status.toLowerCase()}`}
+                      className={`status-pill status-${isExpired ? "cancelled" : item.status.toLowerCase()}`}
                     >
-                      {item.status.replaceAll("_", " ")}
+                      {isExpired ? "EXPIRED" : item.status.replaceAll("_", " ")}
                     </span>
                     {isDone && item.final_score != null && (
                       <span className="card-score-badge">
@@ -209,6 +210,7 @@ export function PracticeInterviews({ user }) {
                           <strong>{item.teacher_name || "Instructor"}</strong>
                         </span>
                       </div>
+                      {item.expires_at && <div className="meta-row"><Clock3 size={13} aria-hidden="true" /><span>Expires {new Date(item.expires_at + "Z").toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST</span></div>}
                       <div className="meta-row">
                         <Calendar size={13} aria-hidden="true" />
                         <span>
@@ -231,6 +233,8 @@ export function PracticeInterviews({ user }) {
                         <span>View Evaluation Report</span>
                         <ArrowRight size={13} aria-hidden="true" />
                       </button>
+                    ) : isExpired ? (
+                      <button type="button" className="button button-quiet button-wide" disabled>Interview expired</button>
                     ) : isRunning ? (
                       <button
                         type="button"

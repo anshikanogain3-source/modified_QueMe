@@ -1,0 +1,31 @@
+\chapter{Database Design}
+\section{Database Overview}
+The data layer is relational and mapped through SQLAlchemy models in \texttt{backend/queme/models.py}. The default environment uses a SQLite database; configuration validation also accepts PostgreSQL. Migrations under \texttt{backend/migrations/versions} provide the schema history, including initial structure, reporting, follow-up text, durable answer jobs, and assignment expiry/notifications.
+\section{Database Architecture}
+The API and worker share the configured database. The API writes users, academic group data, reusable content, assignments, and answer job records. The worker updates transcription, analysis and evaluation state. The report service reads persisted state and creates report summaries; export functions format these values as PDF or XLSX. Audio binaries reside in configured object/local storage, with database rows storing storage keys/paths rather than embedding large recordings in relational columns.
+\section{Entity Relationship Model}
+Figure~\ref{fig:erd} shows the core relationships. A user can act as student, teacher, reviewer, or administrator according to role; an interview links one student, one teacher, and a template. Interview questions preserve ordered question and rubric references. Processing job and audio-analysis rows attach to an interview question. A report is associated one-to-one with an interview. Notification rows are associated with an assignment and student.
+\begin{figure}[htbp]\centering\begin{tikzpicture}[entity/.style={draw,rounded corners,minimum width=2.4cm,minimum height=.65cm,align=center,font=\scriptsize},arr/.style={-{Stealth},font=\scriptsize}]
+\node[entity](user) at (0,3){User};\node[entity](batch) at (0,0){Department / Batch};\node[entity](question) at (3,3){QuestionBank};\node[entity](rubric) at (3,0){Rubric};\node[entity](template) at (6,3){InterviewTemplate};\node[entity](tq) at (6,0){TemplateQuestion};\node[entity](interview) at (9,3){Interview};\node[entity](iq) at (9,0){InterviewQuestion};\node[entity](job) at (12,1){AnswerProcessingJob};\node[entity](analysis) at (12,-.5){AudioAnalysis};\node[entity](report) at (9,-2){Report};\node[entity](notify) at (3,-2){AssignmentNotification};\node[entity](review) at (6,-2){QuestionReview};
+\draw[arr](user)--node[above]{creates}(question);\draw[arr](user)--node[above]{owns}(template);\draw[arr](user)--node[above]{student / teacher}(interview);\draw[arr](batch)--node[above]{groups}(user);\draw[arr](template)--(tq);\draw[arr](question)--(tq);\draw[arr](rubric)--(tq);\draw[arr](template)--(interview);\draw[arr](interview)--(iq);\draw[arr](question)--(iq);\draw[arr](rubric)--(iq);\draw[arr](iq)--(job);\draw[arr](iq)--(analysis);\draw[arr](interview)--(report);\draw[arr](iq)--(review);\draw[arr](interview)--(notify);\end{tikzpicture}\caption{Core QueMe entity relationship diagram (conceptual, simplified).}\label{fig:erd}\end{figure}
+\section{Principal Entities and Attributes}
+\begin{longtable}{p{3.1cm}p{4cm}p{5.3cm}}\caption{Core entity purpose}\label{tab:entities}\\\toprule Entity & Key data & Purpose\\\midrule\endfirsthead\toprule Entity & Key data & Purpose\\\midrule\endhead
+User & Identity, email, password hash, role, status, department/batch links & Account and role identity; public serialization omits password hash.\\
+Department / Batch & Names, academic year, foreign key & Course and class-group organization; internal legacy names retained.\\
+QuestionBank & Text, type, difficulty, key points, reference answer, topics, active flag & Reusable teacher-authored or reviewed content.\\
+Rubric & Type, criteria JSON, maximum score, creator & Evaluation criteria used by template and interview questions.\\
+InterviewTemplate / TemplateQuestion & Title, duration, question order and rubric link & Reusable ordered interview definition.\\
+Interview / InterviewQuestion & Parties, schedule, expiry, status, scores, audio path, transcript & Assignment session and answer-level data.\\
+AnswerProcessingJob & Submission ID, audio path, status, stage, retries and errors & Durable asynchronous processing and recovery.\\
+AudioAnalysis & Transcript status, language, speech/pause/filler/audio measurements & Derived answer analysis.\\
+Report / QuestionReview & Scores, source, status, remarks, criteria & Final report and teacher review history.\\
+AssignmentNotification & Recipient, delivery status, attempts and failure history & Durable assignment email tracking.\\
+SystemSetting & Key/value & Supported administration settings such as score weights.\\
+\bottomrule\end{longtable}
+\section{Relationships and Integrity}
+Primary keys identify each record. Foreign keys connect academic assignments, content, sessions, answers and reviews. Templates order questions by a stored sequence. Interview-specific question rows preserve association with rubric and position. A unique job constraint on interview question prevents multiple processing jobs for the same answer; unique submission ID supports idempotent handling. Assignment notifications have a uniqueness constraint on assignment and notification type. A report is one-to-one by unique interview ID. Sensitive identifiers and status values are validated at API/service boundaries.
+\section{Data Dictionary Notes}
+Evaluation and analysis payloads use JSON fields where provider details or structured measurement sets can evolve. This flexibility is balanced by normalized relational records for entities that participate in ownership, ordering, and joins. Numeric values are stored with explicit precision. Timestamps track creation, scheduling, start/end, expiry, processing, notification, and review events. Audio itself is stored outside the database. Report generation reads committed outcomes; there is no implicit historical re-evaluation.
+\section{Security, Backup, and Migration Considerations}
+Database access is mediated by the API and worker. Passwords are stored as hashes, bearer tokens are signed using configured secret material, and public user serialization omits hashes. Deployment must protect database files, uploads, logs and backups. Migrations should be applied to the same database used by the running API and worker. The repository documentation cautions against deleting database, upload, or worker state as a troubleshooting shortcut.
+
