@@ -31,7 +31,7 @@ Email delivery requires SMTP configuration. A failed email does not undo an assi
 
 QueMe runs on **Windows and Linux**. Use 64-bit Python **3.11** for the simplest setup; the compatibility workflow covers Python 3.10, 3.11, and 3.12 on both systems. Use Node.js 22 LTS and npm for the frontend. The current pinned NumPy/audio stack is intended for Python 3.10-3.12; use one of those versions rather than Python 3.13+.
 
-The backend uses portable `pathlib` paths, CPU/int8 transcription, and native OS locks (`msvcrt` on Windows, `fcntl` on Linux). You do not need CUDA to run transcription. Install dependencies separately on each operating system; virtual environments and `node_modules` cannot be copied between Windows and Linux. The frontend uses browser APIs on both platforms. For the implementation overview, see [README2.md](README2.md).
+The backend uses portable `pathlib` paths, CPU/int8 transcription, and native OS locks (`msvcrt` on Windows, `fcntl` on Linux). You do not need CUDA to run transcription. Install dependencies separately on each operating system; virtual environments and `node_modules` cannot be copied between Windows and Linux. The frontend uses browser APIs on both platforms. Architecture, routes, and data models are summarized at the end of this guide.
 
 ### A. Initial setup
 
@@ -152,7 +152,7 @@ cd frontend
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. Vite uses this fixed development port and exits with an error if it is already occupied. Set `FRONTEND_URL` to the actual frontend address in the backend environment; use the matching production URL in the production environment. Vite proxies `/api` to Flask on port 5000. Allow microphone access; speech synthesis voices depend on the operating system and browser. A remotely hosted interview room requires HTTPS for microphone access.
+Open `http://127.0.0.1:5174`. Vite uses this fixed development port and exits with an error if it is already occupied. Set `FRONTEND_URL` to the actual frontend address in the backend environment; use the matching production URL in the production environment. Vite proxies `/api` to Flask on port 5000. Allow microphone access; speech synthesis voices depend on the operating system and browser. A remotely hosted interview room requires HTTPS for microphone access.
 
 ### C. Run the API without Flask's development server
 
@@ -175,7 +175,7 @@ Get-CimInstance Win32_Process |
   Where-Object { $_.CommandLine -match 'flask|waitress|vite|ollama' } |
   Select-Object ProcessId, Name, CommandLine
 Get-NetTCPConnection -State Listen |
-  Where-Object { $_.LocalPort -in 5000, 5173, 11434 } |
+  Where-Object { $_.LocalPort -in 5000, 5174, 11434 } |
   Select-Object LocalAddress, LocalPort, OwningProcess
 Get-Content ./backend/logs/queme.log -Tail 100
 Get-Content ./backend/logs/queme.log -Wait
@@ -223,7 +223,7 @@ Press **Ctrl+C** in each worker, API, and frontend terminal. For Ollama, use Win
 - **Worker missing or stuck:** Check `/api/health`, the process list, and `backend/logs/queme.log` / `errors.log`. Start or gracefully restart the worker with the commands above. Do not delete the worker lock file: it can remain after shutdown, and only the OS lock indicates a running worker. Recovery resumes interrupted jobs from their saved stage.
 - **Ollama unavailable/model missing:** Check `/api/tags`, start Ollama, and pull the configured model. A long transcription or inference can make the heartbeat stale; inspect activity before restarting.
 - **Database errors:** Verify `DATABASE_URL`, keep existing database files intact, and apply migrations to the same database used by the API. Migrations do not run automatically.
-- **Ports busy:** Inspect ports using the commands above, then stop only the intended process. Defaults are API 5000, Vite 5173, and Ollama 11434.
+- **Ports busy:** Inspect ports using the commands above, then stop only the intended process. Defaults are API 5000, Vite 5174, and Ollama 11434.
 - **Linux install errors:** Use a supported 64-bit Python 3.10-3.12 and a fresh virtual environment. Install the matching venv package if creation fails. If your distribution cannot use the SoundFile wheel, install its system `libsndfile` package (for example `libsndfile1` on Debian/Ubuntu). Minimal containers or other CPU architectures may require additional native libraries or builds.
 - **Moving an existing installation:** Stop the API and worker before copying data. Recreate `.venv` and run `npm ci` on the destination. Transfer the configured database and local uploads together, or reconnect to the same PostgreSQL/object storage services. Update machine-specific paths and credentials in `.env`. Keep upload directory names and storage keys unchanged; Linux paths are case-sensitive. Host lock/heartbeat files and logs are runtime artifacts, not migration data. Never run workers on two hosts against the same queue: the lock is local to a host.
 
@@ -239,7 +239,7 @@ Health checks, model listing, process/port inspection, and log reads only inspec
 | `DATABASE_URL` | No | Omit to use the configured SQLite default; relative SQLite URLs resolve under `backend/instance/`. Set a PostgreSQL connection URL to use PostgreSQL. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First seed | Initial active admin credentials; password must have at least 12 characters. |
 | `ADMIN_FULL_NAME` | No | Display name for the initial admin. |
-| `FRONTEND_URL` | No | Frontend base URL used for CORS and links in email; defaults to `http://localhost:5173`. Set it to the actual local frontend URL or deployed production URL. |
+| `FRONTEND_URL` | No | Frontend base URL used for CORS and links in email; defaults to `http://localhost:5174`. Set it to the actual local frontend URL or deployed production URL. |
 | `OLLAMA_BASE_URL` | No | Local Ollama API base; defaults to `http://localhost:11434`. |
 | `OLLAMA_MODEL` | No | Local chat model; defaults to `qwen3:1.7b`. |
 | `SMTP_HOST`, `SMTP_FROM` | For email | SMTP server and sender address used for password resets and teacher assignment notifications. |
@@ -255,7 +255,7 @@ Question drafting and follow-up generation use the configured local Ollama serve
 
 ## Frontend and browser behavior
 
-For dependency installation and daily frontend startup commands, see [Daily startup](#b-daily-startup) above. Open the local Vite address `http://127.0.0.1:5173`. Vite proxies `/api` requests to Flask on port 5000. Use a current Chrome, Edge, or Firefox browser and allow microphone access. Question speech uses the browser's speech synthesis; question text remains visible if speech synthesis is unavailable.
+For dependency installation and daily frontend startup commands, see [Daily startup](#b-daily-startup) above. Open the local Vite address `http://127.0.0.1:5174`. Vite proxies `/api` requests to Flask on port 5000. Use a current Chrome, Edge, or Firefox browser and allow microphone access. Question speech uses the browser's speech synthesis; question text remains visible if speech synthesis is unavailable.
 
 ### Role dashboards and website sections
 
@@ -371,3 +371,73 @@ After changing configuration, press **Ctrl+C** in the existing worker and API te
 
 These startup commands process real queued answers. Automated verification uses mocked
 providers and isolated databases/storage; a live smoke test is a separate step.
+
++## Architecture and reference
+
+### Main workflows
+
+- **Account access:** Students and teachers register into a pending state; an administrator activates accounts. Active users sign in, and protected API routes enforce role and ownership checks. Password reset links are sent by SMTP and expire after 30 minutes.
+- **Teacher assignment:** Teachers build question/rubric templates and assign them to a student or class group. Assignment emails use the shared SMTP service; delivery status and retries are tracked separately from answer-processing jobs.
+- **Student interview:** The student consents to recording, answers questions in the browser, and submits audio. A persistent worker processes transcription, audio analysis, and evaluation; unavailable results can be sent for teacher review.
+- **Reports:** Once answer jobs finish or are marked for review, the backend finalizes the report. Students, their assigned teacher, and administrators can access reports according to their permissions.
+
+### Frontend route map
+
+| Route | Access | Purpose |
+| --- | --- | --- |
+| `/`, `/login`, `/register` | Public | Landing page and account access |
+| `/forgot-password`, `/reset-password` | Public | Request and complete password reset |
+| `/dashboard` | Authenticated | Role-specific dashboard |
+| `/practice-interviews`, `/interviews/:interviewId` | Student | Assignments and interview room |
+| `/interviews/:interviewId/report` | Student, assigned teacher, or admin | Completed report and review |
+| `/rapidfire`, `/my-progress`, `/feedback` | Student | Practice, progress, and feedback |
+| `/teacher/students`, `/teacher/interviews` | Teacher | Students, interview setup, assignments, and email history |
+| `/teacher/evaluations`, `/teacher/question-bank`, `/teacher/rubrics`, `/teacher/reports` | Teacher | Review, authoring, and reports |
+| `/admin/users`, `/admin/reports`, `/admin/analytics`, `/admin/settings` | Admin | Account, report, analytics, and scoring management |
+
+Frontend route checks improve navigation; backend authorization remains authoritative.
+
+### Data model
+
+The main SQLAlchemy models are in `backend/queme/models.py`:
+
+- **User**, **Department**, and **Batch** — accounts and course/class-group records; the latter two retain legacy internal names.
+- **QuestionBank**, **Rubric**, **InterviewTemplate**, and **TemplateQuestion** — reusable questions, scoring criteria, and ordered interview plans.
+- **Interview** and **InterviewQuestion** — assignments, question snapshots, expiry, and session progress.
+- **AssignmentNotification** — email recipient, status, attempts, timestamps, and failure details.
+- **AnswerProcessingJob** and **AudioAnalysis** — durable answer processing, transcript, and audio measurements.
+- **Report**, **QuestionReview**, and **SystemSetting** — results, teacher feedback/overrides, and scoring weights.
+
+Schema changes are tracked in `backend/migrations/versions/`; setup and migration commands are documented above.
+
+### Source layout
+
+```text
+QueMe/
+├── README.md
+├── backend/
+│   ├── run.py
+│   ├── config.py
+│   ├── requirements.txt
+│   ├── migrations/versions/
+│   ├── queme/
+│   │   ├── __init__.py
+│   │   ├── models.py
+│   │   ├── blueprints/       # auth, admin, teacher, session, reports
+│   │   └── services/         # email, storage, AI, audio, and reports
+│   └── tests/
+└── frontend/
+    ├── package.json
+    ├── vite.config.js
+    └── src/                  # React app and role workspaces
+```
+
+Generated directories such as `frontend/node_modules`, `frontend/dist`, Python virtual environments, caches, and uploaded recordings are runtime artifacts.
+
+### Runtime boundaries
+
+- Local SQLite and filesystem storage are defaults; PostgreSQL, S3, and R2 require configuration.
+- Ollama powers question drafting and follow-up generation and is the default evaluation provider. Optional sequential modes can use configured OpenAI or Groq services.
+- Audio transcription uses `faster-whisper`; its model may download on first use. CPU/int8 mode does not require CUDA.
+- Answer processing uses one worker per installation. Its operating-system lock does not coordinate workers across multiple hosts.
+- Reports aggregate per-question results without a separate LLM-generated narrative summary. Camera support is a local preview, not recorded video.
