@@ -19,3 +19,5 @@ whisper-cache/
 
 # Runtime worker lock file
 /backend/instance/answer-processing-worker.lock
+
+/.github/workflows/compatibility.yml
